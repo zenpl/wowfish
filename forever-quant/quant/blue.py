@@ -101,23 +101,39 @@ def judge(it, cur=None, ah_cut=0.05, min_roi=0.15):
     return "等", net
 
 
-def snipe(items, top=20, frac=0.6, min_typ=15000, min_spd=5, watch=()):
-    """挑出值得在快扫里盯"超低价单"的蓝色武器：{物品ID: (类别, 买入线, 参照卖价)}。
-    只要有真实需求的：平时最低价不太低、每天有人买；按日成交额（价 × 日销）取前 top 把。
-      小号 = 比上下 4 级的其它蓝武贵一倍以上（大号给小号买的那种，不在乎价）
-      走量 = 其余（练级的人自己买，便宜走得快）
-    买入线 = 参照卖价的 frac；参照卖价取"一周最低价中位"、"最近一天"、"此刻全部挂单的中位价"里最低的。挂的时候不高于参照卖价。
-    这里的买入线只是粗筛：游戏里查到全部挂单后，还要低于"其它挂单的中位价"的 frac 才算数（见插件 Pool.Judge）。"""
+SWEEP_FRAC = {"A": 0.60, "B": 0.55, "C": 0.45}
+
+
+def sweep_tier(it, need):
+    """扫货档位：需求指数和日销两样都算。指数说"值不值得卖贵"，日销说"实际有多少人在买"——
+    玩家指出劈头斧只有一星却卖得飞快，说明光看面板的指数会漏掉真实需求，所以走量大的要抬档。
+      分数 = 指数（0-3）+ 流量加分（日销 12 以上 +2，6 以上 +1，2 以上 0，不到 2 的 -1）
+      A 档 ≥ 4，B 档 = 3，C 档 = 2，再低的不扫。"""
+    spd = it.get("spd") or 0
+    flow = 2 if spd >= 12 else 1 if spd >= 6 else 0 if spd >= 2 else -1
+    s = (1 if need is None else need) + flow
+    return "A" if s >= 4 else "B" if s == 3 else "C" if s == 2 else None
+
+
+def snipe(items, watch=(), need=None, min_typ=10000):
+    """挑出要在快扫里盯"超低价单"的蓝色武器：{物品ID: (类别, 买入线, 参照卖价, 档位)}。
+    档位见 sweep_tier；你点名的（watch）至少算 B 档。平时最低价不到 1 金的不盯（赚头太薄）。
+    买入线 = 参照卖价 × 这一档的折扣；参照卖价取"一周最低价中位"、"最近一天"、"此刻全部挂单的中位价"里最低的。
+    这里的买入线只是粗筛：游戏里查到全部挂单后，还要低于"其它挂单的中位价"的同一折扣才算数（见插件 Pool.Judge）。"""
+    need = need or {}
+    named = set(watch)
     out = {}
-    cand = [it for it in items if it["typ"] >= min_typ and it["spd"] >= min_spd]
-    cand.sort(key=lambda it: -it["typ"] * it["spd"])
-    picked = cand[:top]
-    named = [it for it in items if it["name"] in set(watch)]          # 你点名要重点盯的：不管日销和价位，一律盯
-    for it in named + [it for it in picked if it not in named]:
-        peers = [x["typ"] for x in items if x is not it and abs(x["req"] - it["req"]) <= 4]
-        prem = it["typ"] / statistics.median(peers) if peers else 1
-        ref = min(it["typ"], it.get("recent") or it["typ"], it.get("lmed") or it["typ"])      # 再加一条：不高于此刻挂单的中位价（一路跌的货，历史价是虚的）
-        out[it["item_id"]] = ("重点" if it in named else ("小号" if prem >= 2 else "走量"), int(ref * frac), ref)
+    for it in items:
+        nd = (need.get(it["item_id"]) or {}).get("need")
+        tier = sweep_tier(it, nd)
+        if it["name"] in named:
+            tier = tier if tier in ("A", "B") else "B"
+        if not tier or (it["typ"] < min_typ and it["name"] not in named):
+            continue
+        spd = it.get("spd") or 0
+        tag = "重点" if it["name"] in named else "小号" if it["item_id"] in TWINK else "走量" if spd >= 6 else "指数"
+        ref = min(it["typ"], it.get("recent") or it["typ"], it.get("lmed") or it["typ"])
+        out[it["item_id"]] = (tag, int(ref * SWEEP_FRAC[tier]), ref, tier)
     return out
 
 

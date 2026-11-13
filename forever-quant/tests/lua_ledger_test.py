@@ -350,6 +350,24 @@ row0 = L.table_from(dict(item_id=951, name="没货的", ilvl=30, now=0, typ=8000
 check("没货的行点了没反应", not Tr.BuyBlueRow(row0))
 Tr.queue = L.table()
 
+# ---- 蓝武的卖出单独标出来
+SAVE8 = g.ForeverQuantDB.ledger
+L.execute("ForeverQuantRecommendations.blue = ForeverQuantRecommendations.blue or { at = 0, items = {} }; table.insert(ForeverQuantRecommendations.blue.items, { item_id = 960, name = '高亮蓝剑', kind = '单手剑', req = 20, cur = 1, qty = 1, typ = 1, low = 1, high = 1, recent = 1, spd = 1, points = 1 }); ForeverQuantLedger.blueNames = nil")
+g.ForeverQuantDB.ledger = L.table_from([f"{T}|BUY|960|0|1|30000|高亮蓝剑|", f"{T+10}|POST|960|0|1|60000|高亮蓝剑|dep=1,dur=2",
+                                        f"{T}|BUY|961|0|1|1000|普通绿装|", f"{T+10}|POST|961|0|1|5000|普通绿装|dep=1,dur=2"])
+g.LAST = ""
+Lg.OnSystemMessage("你拍卖的高亮蓝剑已经售出。")
+check("蓝武卖出：聊天栏单独醒目地报一句，带卖价、买价、净赚", "蓝武卖出" in g.LAST and "高亮蓝剑" in g.LAST and "净赚" in g.LAST)
+g.LAST = ""
+Lg.OnSystemMessage("你拍卖的普通绿装已经售出。")
+check("绿装卖出不报这句", "蓝武卖出" not in (g.LAST or ""))
+Lg.Build()
+cols = {c[1]: c[4] for c in g.ForeverQuantDebugCols("ledger").values()}
+rb = [r for r in Lg.rows.values() if r.name == "高亮蓝剑"][0]; rg = [r for r in Lg.rows.values() if r.name == "普通绿装"][0]
+check("买卖记录里蓝武那一行带记号和蓝色，状态写「蓝武 已卖出」", "◆" in cols["物品"](rb) and "蓝武" in cols["状态"](rb) and "◆" not in cols["物品"](rg) and "蓝武" not in cols["状态"](rg))
+L.execute("table.remove(ForeverQuantRecommendations.blue.items); ForeverQuantLedger.blueNames = nil")
+g.ForeverQuantDB.ledger = SAVE8
+
 # ---- 查完当场买
 Tr = g.ForeverQuantTrade
 A = g.ForeverQuantAction; A.key, A.keyIdx = "F6", 1
@@ -420,11 +438,11 @@ check("偏好位更少时按偏好位封顶", len(list(Pl.Build().values())) == 
 g.ForeverQuantDB.favCap = None
 # 蓝色武器超低价单
 L.execute("ForeverQuantRecommendations.blue = ForeverQuantRecommendations.blue or { at = 0, items = {} }")
-L.execute("table.insert(ForeverQuantRecommendations.blue.items, { item_id = 900, name = '测试蓝剑', kind = '单手剑', req = 19, ilvl = 24, cur = 80000, qty = 5, typ = 80000, low = 70000, high = 90000, recent = 80000, spd = 10, points = 100, snipe = '小号', line = 48000, ref = 80000 })")
+L.execute("table.insert(ForeverQuantRecommendations.blue.items, { item_id = 900, name = '测试蓝剑', kind = '单手剑', req = 19, ilvl = 24, cur = 80000, qty = 5, typ = 80000, low = 70000, high = 90000, recent = 80000, spd = 10, points = 100, snipe = '小号', line = 48000, ref = 80000, tier = 'A' })"); L.execute("ForeverQuantPool.tiers = nil")
 g.ForeverQuantDB.known = L.table_from({str(i): kn(i, 3, target=3000 + i * 10) for i in range(1, 131)})
 check("蓝武不占偏好池的位子", not [e for e in Pl.Build().values() if e.kn.id == 900] and len(list(Pl.Build().values())) == 100)
 ents = Pl.BlueEntries()
-check("要盯的蓝武单独成一份名单", ents[900] is not None and ents[900].kn.blue == "小号")
+check("要盯的蓝武单独成一份名单，带着档位", ents[900] is not None and ents[900].kn.tier == "A" and "小号" in ents[900].kn.blue)
 mk = lambda iid, price, suf=0: L.table_from(dict(itemKey=L.table_from(dict(itemID=iid, itemSuffix=suf, itemLevel=24)), minPrice=price))
 check("蓝武那一遍浏览的结果：没到买入线的不细查", len(list(Pl.BlueResults(L.table_from([mk(900, 60000), mk(12345, 100)])).values())) == 0 and Pl.blueSeen == 1)
 q = list(Pl.BlueResults(L.table_from([mk(900, 70000), mk(900, 40000)])).values())
@@ -445,23 +463,71 @@ check("蓝武明显低于其它挂单、可比的有两把以上：建议是「�
       o is not None and o.strategy == "BLUE" and g.ForeverQuantVerdict(o) == "buy" and o.target_unit_price == 75000 and o.peer != "flat")
 o2 = Pl.Judge(e, L.table_from([40000]))
 check("只有这一把在卖：用行情站的历史价当参照，但只提醒不自动买", o2 is not None and o2.target_unit_price == 80000 and g.ForeverQuantVerdict(o2) == "look")
-Tr.on, Tr.blueOn = True, False
+Tr.on = True; Tr.blue.buy = False
 check("蓝武开关关着：绿装的「自动买入」开着也不会买蓝武", not Tr.Direct(o, best(40000)))
 gl = L.table(); gl[1] = o
-Tr.on, Tr.blueOn = False, True
+Tr.on = False; Tr.blue.buy = True
 check("蓝武开关开着、可比的太少：不买", not Tr.Direct(o2, best(40000)))
 check("蓝武开关开着、明显的漏：直接买，不用开绿装的「自动买入」", Tr.Direct(o, best(40000)) and Tr.state == "ready")
 Tr.on, Tr.state, Tr.cur, Tr.ready, Tr.queue = False, "idle", None, None, L.table()
-big = Pl.Judge(e, L.table_from([40000, 41000, 75000, 80000, 82000])); big = big or o
-o.max_unit_price = 110000
-check("单把超过 10 金：不自动买，只提醒", g.ForeverQuantVerdict(o) == "look")
+# 扫货预算：总共 30 金，A 档单把 8 金 / B 档 5 金 / C 档 2.5 金；C ≤ 5 金，B+C ≤ 15 金，合计 ≤ 30 金
+o.max_unit_price = 90000
+check("A 档单把超过 8 金：不自动买，只提醒", g.ForeverQuantVerdict(o) == "look")
 o.max_unit_price = 40000
 SAVE3 = g.ForeverQuantDB.ledger
-g.ForeverQuantDB.ledger = L.table_from([f"{T}|BUY|900|0|1|90000|测试蓝剑|", f"{T}|BUY|900|0|1|80000|测试蓝剑|"])
+g.ForeverQuantDB.ledger = L.table_from([f"{T}|BUY|900|0|1|70000|测试蓝剑|ab", f"{T}|BUY|900|0|1|70000|测试蓝剑|ab", f"{T}|BUY|900|0|1|70000|测试蓝剑|ab", f"{T}|BUY|900|0|1|70000|测试蓝剑|ab"])
+Pl.blueHeldAt = None; Tr.stockAt = None
+sp = Pl.BlueSpent()
+check("自动扫进来的蓝武已经压了 28 金，再买 4 金就超 30 金：不自动买", sp.all == 280000 and sp.A == 280000 and not Pl.BudgetOk("A", 40000)[0] if isinstance(Pl.BudgetOk("A", 40000), tuple) else not Pl.BudgetOk("A", 40000))
+g.ForeverQuantDB.ledger = L.table_from([f"{T}|BUY|900|0|1|70000|测试蓝剑|", f"{T}|BUY|900|0|1|70000|测试蓝剑|"])
 Pl.blueHeldAt = None
-check("手里蓝武已经压了 17 金，再买 4 金就超 20 金：不自动买", Pl.BlueHeld() == 170000 and g.ForeverQuantVerdict(o) == "look")
-g.ForeverQuantDB.ledger = SAVE3; Pl.blueHeldAt = None
+check("手动买的蓝武不占扫货预算", Pl.BlueSpent().all == 0)
+g.ForeverQuantDB.ledger = SAVE3; Pl.blueHeldAt = None; Tr.stockAt = None
 check("没压货时照常买", g.ForeverQuantVerdict(o) == "buy")
+ok1 = lambda t, p: (Pl.BudgetOk(t, p)[0] if isinstance(Pl.BudgetOk(t, p), tuple) else Pl.BudgetOk(t, p))
+check("C 档只收 2.5 金以下的；B 档 5 金以下", ok1("C", 25000) and not ok1("C", 26000) and ok1("B", 50000) and not ok1("B", 51000))
+L.execute("ForeverQuantPool.blueSpent = { A = 0, B = 0, C = 40000, all = 40000 }; ForeverQuantPool.blueHeldAt = GetTime()")
+check("C 档合计到 5 金封顶；它用掉的也算进 B 档和总数里", not ok1("C", 20000) and ok1("C", 10000) and ok1("B", 50000))
+L.execute("ForeverQuantPool.blueSpent = { A = 0, B = 120000, C = 0, all = 120000 }")
+check("B + C 合计到 15 金封顶，但 A 档还能用剩下的", not ok1("B", 40000) and ok1("A", 80000))
+L.execute("ForeverQuantPool.blueSpent = nil; ForeverQuantPool.blueHeldAt = nil")
+# 预算是填出来的：各档上限按比例跟着变，存盘里记着
+B = Pl.SetBudget(60)
+check("预算改成 60 金：C 档 10 金、B + C 30 金、合计 60 金；单把上限不变", (B.total, B.cum.C, B.cum.B, B.cum.A, B.unit.A) == (600000, 100000, 300000, 600000, 80000) and g.ForeverQuantDB.blueBudget == 60)
+Pl.SetBudget(0); Pl.blueHeldAt = None
+check("预算填 0：不自动买", g.ForeverQuantVerdict(o) == "look")
+Pl.SetBudget(30)
+# 蓝装捡漏页：和绿装一样是一张候选表
+L.execute("ForeverQuantPool.blueLive = { [900] = { price = 40000, qty = 5 } }; ForeverQuantPool.blueLiveAt = time(); ForeverQuantPool.blueOps = ForeverQuantPool.blueOps or {}")
+g.ForeverQuantPool.blueOps[900] = o
+L.execute("ForeverQuantDebugGo('blue')")
+rows = [r for r in L.eval("ForeverQuantRecommendations.blueRows").values()]
+r9 = [r for r in rows if r.item_id == 900][0]
+check("蓝装捡漏页：细查过、该买的排最前，建议是「买」，目标卖价和差价照细查的结果", rows[0].item_id == 900 and r9.vcode == "buy" and r9.tgt == 75000 and abs(r9.gap - 1.875) < 0.01)
+L.execute("ForeverQuantPool.blueLive[900].price = 70000; ForeverQuantDebugGo('blue')")
+r9 = [r for r in L.eval("ForeverQuantRecommendations.blueRows").values() if r.item_id == 900][0]
+check("最便宜那单没了、现价回到 7 金：不再是「买」，目标卖价退回按行情站的价估", r9.vcode == "wait" and r9.tgt == 80000)
+Tr.blue.buy, Tr.blue.scan, Tr.blue.post = False, False, False
+g.ForeverQuantModes.BlueToggle("buy")
+check("三个开关各管各的：开了蓝装买入，扫货和上架仍是关的", Tr.blue.buy and not Tr.blue.scan and not Tr.blue.post)
+g.ForeverQuantModes.BlueToggle("buy")
+# 分三段：我持有的 / 扫到的低价货 / 其余
+SAVE9 = (g.ForeverQuantDB.ledger, g.ForeverQuantDB.holdings)
+now = int(g.NOW)
+g.ForeverQuantDB.ledger = L.table_from([f"{now-900}|BUY|900|0|1|40000|测试蓝剑|", f"{now-800}|POST|900|0|1|70000|测试蓝剑|dep=1,dur=2",
+                                        f"{now-900}|BUY|900|0|1|42000|测试蓝剑|", f"{now-700}|POST|900|0|1|90000|测试蓝剑|dep=1,dur=2",
+                                        f"{now-600}|BUY|900|0|1|44000|测试蓝剑|"])
+g.ForeverQuantDB.holdings = L.table_from([L.table_from(dict(item_id=900, name="测试蓝剑", cost=44000, target=90000))])
+L.execute("ForeverQuantPool.blueLive[900].price = 40000; ForeverQuantLedger.blueNames = nil; ForeverQuantDebugGo('blue')")
+bl = list(L.eval("ForeverQuantRecommendations.blueList").values())
+heads = [str(r.head) for r in bl if r.head]
+hr = [r for r in bl if r.heldRow]
+check("蓝装页分三段：我持有的、扫到的低价货、其余", len(heads) == 3 and "我持有的" in heads[0] and "扫到的低价货" in heads[1] and "其余" in heads[2] and bl[0].head)
+check("持有的一种一行：在挂 2 把、待挂 1 把，成本取平均，卖价取挂着的最低价", len(hr) == 1 and hr[0].now == 42000 and hr[0].tgt == 70000 and "在挂 2" in hr[0].vtext and "待挂 1" in hr[0].vtext and "7g" in hr[0].whyLine.replace("0s", "").replace(" ", ""))
+cols = [c[4] for c in g.ForeverQuantDebugCols("blue").values()]
+check("段标题那一行只有第一格有字，持有那一行每格都算得出来", all(f(bl[0]) == "" for f in cols[1:]) and all(isinstance(f(hr[0]), str) for f in cols))
+g.ForeverQuantDB.ledger, g.ForeverQuantDB.holdings = SAVE9
+L.execute("ForeverQuantPool.blueLive = nil; ForeverQuantRecommendations.blueList = nil; ForeverQuantDebugGo('gear')")
 # 控价的货
 g.ForeverQuantDB.control = L.table_from({"测试蓝剑": L.table_from(dict(ask=90000, bid=60000))})
 ce = Pl.BlueEntries()[900]; ce.ikey = L.table()
@@ -471,10 +537,10 @@ g.ForeverQuantDB.ledger = L.table(); g.ForeverQuantDB.holdings = L.table()
 co = Pl.Judge(ce, L.table_from([55000, 58000, 70000, 80000]))
 check("有人挂到收货线以下：建议是「买」（自动买入开着才真买），哪怕没比别人便宜四成", co is not None and g.ForeverQuantVerdict(co) == "buy" and co.target_unit_price == 90000)
 check("都在收货线以上：不管", Pl.Judge(ce, L.table_from([65000, 70000])) is None)
-Tr.on, Tr.blueOn, Tr.state, Tr.cur, Tr.ready = False, False, "idle", None, None
+Tr.on, Tr.state, Tr.cur, Tr.ready = False, "idle", None, None; Tr.blue.buy = False
 L.execute("OLD_MONEY = GetMoney; function GetMoney() return 500000 end")
 check("蓝武开关关着：控价的货也不收", not Tr.Direct(co, best(55000)))
-Tr.blueOn = True
+Tr.blue.buy = True; Tr.blue.scan = True
 check("蓝武开关开着：控价的货在收货线以下就收，不看绿装的开关", Tr.Direct(co, best(55000)) and Tr.state == "ready")
 L.execute("GetMoney = OLD_MONEY")
 Tr.state, Tr.cur, Tr.ready = "idle", None, None
@@ -484,7 +550,7 @@ check("定时报状态：有变化才说一句", "控价" in (g.LAST or "") and 
 g.LAST = ""
 L.execute("ForeverQuantTrade.ctlSayAt = 0; ForeverQuantTrade.ControlTick(true)")
 check("没变化不重复说", "控价" not in (g.LAST or ""))
-Tr.blueOn = False
+Tr.blue.buy = False; Tr.blue.scan = False
 g.ForeverQuantDB.holdings = L.table_from([L.table_from(dict(item_id=900, name="测试蓝剑", cost=50000, target=90000)) for _ in range(12)])
 check("手里加挂着已经 12 把：到上限了，只提醒不再收", g.ForeverQuantVerdict(co) == "look")
 # 排班：最多挂 3 把，先补前排 7 金，其余 9 金，多的按住
