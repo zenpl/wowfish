@@ -14,7 +14,8 @@ py += gear.find_effect_items(rows, cfg["strategy"], cfg["gear_rule"], max_price=
 py.sort(key=lambda c: (c.score, c.unit_profit), reverse=True)
 py_set = {(c.item_id, c.suffix_id, c.buy_price, c.target_price, c.unit_profit) for c in py}
 
-L = lupa.LuaRuntime(unpack_returned_tuples=True)
+from lupa import lua51            # 和游戏一样用 Lua 5.1
+L = lua51.LuaRuntime(unpack_returned_tuples=True)
 L.execute(r'''
 -- 万能假对象：任何方法都能调，返回自己，够让界面代码跑完
 local function mock() local m = {}

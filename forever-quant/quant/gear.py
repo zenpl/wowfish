@@ -767,3 +767,9 @@ def find_effect_items(rows, s, rule, max_price=None):
 def latest_scans(db, n=2):
     db.executescript(SCHEMA)
     return db.execute("SELECT * FROM gear_scans WHERE status='complete' ORDER BY scanned_at DESC LIMIT ?", (n,)).fetchall()
+
+
+def _on_wire(db, cfg, msg):                      # 登记在 quant/inbox.py：游戏里全量扫描一结束，不等重载就送到
+    added = import_scans(db, parse_scans(msg.body.split("\n")))
+    n = sum(1 for line in msg.body.split("\n") if line and not line.startswith("#"))
+    return f"全量扫描 #{msg.seq}：{n} 条挂单" + ("，已入库，马上开始分析" if added else "（这次扫描已经有了，或者没扫完，不重复入库）")

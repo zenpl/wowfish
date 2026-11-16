@@ -1,8 +1,10 @@
+import time
 """用模拟环境加载插件，检查账本配对和垃圾鱼的保护逻辑。用法（需要 lupa）：python tests/lua_ledger_test.py"""
 import sys
 import lupa
 
-L = lupa.LuaRuntime(unpack_returned_tuples=True)
+from lupa import lua51            # 游戏用的是 Lua 5.1：用同一个版本跑，才拦得住"一个函数超过 60 个外部变量"这类只在 5.1 里出的错
+L = lua51.LuaRuntime(unpack_returned_tuples=True)
 L.execute(r'''
 local function mock() local m = {}
   return setmetatable(m, { __index = function(t, k) return function(...) return t end end, __call = function(t) return t end }) end
@@ -21,7 +23,7 @@ SlashCmdList = {}
 ERR_AUCTION_SOLD_S = "你的拍卖品%s已售出。"
 ERR_AUCTION_EXPIRED_S = "你的拍卖品%s已过期。"
 ForeverQuantScan = { running = false }
-ForeverQuantDB = { log = {} }
+ForeverQuantDB = { log = {}, buyNew = true }      -- 老测试里的货都没有卖出记录：先放开"只接卖出过的"，专门那一段再关上
 QUALITY = { [100] = 0, [101] = 1, [102] = 2 }
 C_Item = { GetItemInfo = function(id) return "物品" .. id, nil, QUALITY[id] or 1, 20, 15 end,
            GetItemInfoInstant = function(id) return id, "", "", "", 1, 0, 0 end, GetItemCount = function() return 0 end }
@@ -44,6 +46,14 @@ L.execute("for _, r in ipairs(ForeverQuantRecommendations.blue and ForeverQuantR
 L.execute("ALL_IN_HAND = function() return setmetatable({}, { __index = function() return 99 end }) end; EMPTY_BAG = function() return {} end; ForeverQuantLedger.BagNames = ALL_IN_HAND")
 g = L.globals()
 ok = True
+def check(name, cond):
+    global ok
+    ok = ok and bool(cond)
+    print(("  通过  " if cond else "  失败  ") + name)
+# Lua 5.1 的硬限制：一个函数最多 60 个外部变量（超了整个插件加载不了）。主刷新函数离上限有多远，每次都看一眼
+nups = L.eval("debug.getinfo(ForeverQuantDebugRefreshFn(), 'u').nups")
+print(f"  主刷新函数引用了 {nups} 个外部变量（上限 60）")
+check("主刷新函数离 60 个外部变量的上限至少还有 4 个的余量", nups <= 56)
 def check(name, cond):
     global ok
     ok = ok and bool(cond)
@@ -336,6 +346,111 @@ check("手里没有的：照买", g.ForeverQuantVerdict(gop("新货")) == "buy")
 w = gop("走得慢的"); w.marked, w.wantGap = "want", 0
 check("标过「要」的也受这条限制（不会自己越买越多）", g.ForeverQuantVerdict(w) == "full")
 g.ForeverQuantDB.ledger, g.ForeverQuantDB.holdings = SAVE7
+
+# ---- 多次流拍的货：买的时候要罚
+def flops(name, n, sold=0, age=0):
+    out, t = [f"{now-90000-age}|BUY|9|0|1|1000|{name}|"], now - 80000 - age
+    for i in range(n):
+        out += [f"{t}|POST|9|0|1|5000|{name}|dep=1,dur=2", f"{t+7300}|EXPIRED|9|0|1|0|{name}|"]
+        t += 8000
+    for i in range(sold):
+        out += [f"{t}|BUY|9|0|1|1000|{name}|", f"{t+10}|POST|9|0|1|5000|{name}|dep=1,dur=2", f"{t+600}|SOLD|9|0|1|4000|{name}|"]
+        t += 1000
+    return out
+g.ForeverQuantDB.holdings = L.table()
+g.ForeverQuantDB.ledger = L.table_from(flops("流拍一次", 1) + flops("流拍两次", 2) + flops("流拍三次", 3) + flops("流拍四次", 4)
+                                       + flops("流拍四次卖两次", 4, sold=2) + flops("很久以前流拍", 4, age=8 * 86400))
+Tr.stockAt = None
+fop = lambda name, target=4000: L.table_from(dict(item_id=9, suffix_id=0, name=name, strategy="GEAR", ikey=L.table(), key=name, max_unit_price=1000, target_unit_price=target, stars=3, verified=True))
+check("流拍一次：不罚", Tr.Flop("流拍一次") is None and g.ForeverQuantVerdict(fop("流拍一次")) == "buy")
+check("流拍两次：目标价按 75% 算，差价还够就照买", Tr.Flop("流拍两次")[0] == 0.75 and g.ForeverQuantVerdict(fop("流拍两次")) == "buy")
+check("流拍两次：打完折差价不够了就不买", g.ForeverQuantVerdict(fop("流拍两次", 3000)) == "flop")
+check("流拍三次：目标价按 50% 算，4 倍差价的货不买、6 倍的还买",
+      Tr.Flop("流拍三次")[0] == 0.5 and g.ForeverQuantVerdict(fop("流拍三次")) == "flop" and g.ForeverQuantVerdict(fop("流拍三次", 6000)) == "buy")
+check("流拍四次：再便宜也不买", Tr.Flop("流拍四次")[0] == 0 and g.ForeverQuantVerdict(fop("流拍四次", 90000)) == "flop")
+check("卖出一件抵一次流拍：流拍四次、卖出两次，按两次罚", Tr.Flop("流拍四次卖两次")[0] == 0.75)
+check("流拍满 7 天不再算", Tr.Flop("很久以前流拍") is None)
+o = fop("流拍三次"); g.ForeverQuantVerdict(o)
+check("判完之后目标卖价原样不动", o.target_unit_price == 4000)
+w = fop("流拍四次"); w.marked, w.wantGap = "want", 0
+check("标过「要」的也受罚", g.ForeverQuantVerdict(w) == "flop")
+n = fop("流拍四次", 1100)
+check("本来就不买的照旧显示原来的结论，不显示流拍多", g.ForeverQuantVerdict(n) != "flop")
+# ---- 只接卖出过的货
+g.ForeverQuantDB.holdings = L.table()
+g.ForeverQuantDB.ledger = L.table_from([f"{now-9000}|BUY|8|0|1|1000|卖出过的|", f"{now-8000}|POST|8|0|1|5000|卖出过的|dep=1,dur=2", f"{now-7000}|SOLD|0|0|1|0|卖出过的|拍卖行"])
+Tr.stockAt = None; g.ForeverQuantDB.buyNew = None
+check("卖出过的货：照买", g.ForeverQuantVerdict(gop("卖出过的")) == "buy")
+check("没卖出过的新货：不自动买", g.ForeverQuantVerdict(gop("新货")) == "new")
+w = gop("新货"); w.marked, w.wantGap = "want", 0
+check("你亲手标「要」的新货：照买", g.ForeverQuantVerdict(w) == "buy")
+lowgap = gop("新货"); lowgap.target_unit_price = 1100
+check("本来就不买的新货：照旧显示原来的结论", g.ForeverQuantVerdict(lowgap) != "new")
+g.ForeverQuantDB.buyNew = True; Tr.stockAt = None
+check("/fq new on：新货也买", g.ForeverQuantVerdict(gop("新货")) == "buy")
+# ---- 保护性收货
+def sold_then_open(name, n_sold, opens):
+    out = []
+    for i in range(n_sold):
+        out += [f"{now-90000-i}|BUY|8|0|1|1000|{name}|", f"{now-80000-i}|POST|8|0|1|6000|{name}|dep=1,dur=2", f"{now-70000-i}|SOLD|0|0|1|0|{name}|拍卖行"]
+    for i, p in enumerate(opens):
+        out += [f"{now-900-i}|BUY|8|0|1|1000|{name}|", f"{now-800-i}|POST|8|0|1|{p}|{name}|dep=1,dur=2"]
+    return out
+g.ForeverQuantDB.holdings = L.table()
+g.ForeverQuantDB.ledger = L.table_from(sold_then_open("挂着一件", 3, [6000]) + sold_then_open("挂着三件", 3, [6000, 6200, 6400]) + sold_then_open("卖得少", 2, [6000]) + sold_then_open("没挂着", 3, []))
+Tr.stockAt = None; g.ForeverQuantDB.guard = None; g.MONEY = 10 ** 7; was_on = Tr.on; Tr.on = True
+check("挂着 1 件：收货线是我们挂价的 75%", Tr.GuardLine("挂着一件")[0] == 4500)
+check("挂着 3 件：线降到 66%", Tr.GuardLine("挂着三件")[0] == 3960)
+check("自己卖出不到 3 次的、没挂着的：不做", Tr.GuardLine("卖得少") is None and Tr.GuardLine("没挂着") is None)
+check("压到线以下、别人只有 1 件：收", Tr.GuardWant("挂着一件", 4400, 1) is True)
+check("只便宜一点：不收", Tr.GuardWant("挂着一件", 5500, 1)[0] is False)
+check("别人同款有 3 件：是行情，不收", Tr.GuardWant("挂着一件", 4000, 3)[0] is False)
+Tr.GuardCount("挂着一件", 4400); Tr.GuardCount("挂着一件", 4400)
+check("同一种货一天收过 2 件：不再收", Tr.GuardWant("挂着一件", 4000, 1)[0] is False)
+g.ForeverQuantDB.guard.daily = 9000
+check("今天的总额用完：不收", Tr.GuardWant("挂着三件", 3000, 1)[0] is False)
+g.ForeverQuantDB.guard.daily = None; Tr.on = False
+check("「自动买入」没开：不收", Tr.GuardWant("挂着三件", 3000, 1)[0] is False)
+Tr.on = True
+gd = gop("挂着三件"); gd.guard, gd.marked, gd.max_unit_price, gd.target_unit_price = True, "want", 3000, 6000
+check("保护性收货的候选：手里已有三件也照买（不受「囤够了」限制）", g.ForeverQuantVerdict(gd) == "buy")
+gd.marked = "no"
+check("你标过「不要」的：不收", g.ForeverQuantVerdict(gd) != "buy")
+Tr.on = was_on; g.ForeverQuantDB.guard = None
+# ---- 上架先后：快货先挂
+def hist(name, tooks, flops=0):
+    out = []
+    for i, tk in enumerate(tooks):
+        out += [f"{now-50000+i*10}|BUY|8|0|1|1000|{name}|", f"{now-40000+i*10}|POST|8|0|1|6000|{name}|dep=1,dur=2", f"{now-40000+i*10+tk}|SOLD|0|0|1|0|{name}|拍卖行"]
+    for i in range(flops):
+        out += [f"{now-90000+i*10}|BUY|8|0|1|1000|{name}|", f"{now-80000+i*10}|POST|8|0|1|6000|{name}|dep=1,dur=2", f"{now-50000+i*10}|EXPIRED|8|0|1|0|{name}|"]
+    return out
+g.ForeverQuantDB.ledger = L.table_from(hist("快货", [300, 600, 900, 1200]) + hist("慢货", [9000, 12000], flops=3) + hist("新来的", [300]))
+Tr.stockAt = None
+check("快货：一小时内卖掉的占十成；慢货：零；不足 4 次的不知道", Tr.Speed("快货") == 1 and Tr.Speed("慢货") == 0 and Tr.Speed("新来的") is None)
+hs = L.table_from([L.table_from(dict(name=n, relist=r)) for n, r in (("慢货", 0), ("新来的", 0), ("快货", 1), ("快货", 0))])
+order = [(h.name, h.relist) for h in Tr.PostOrder(hs).values()]
+check("上架顺序：快货 → 流拍过一次的快货 → 没数据的 → 慢货", order == [("快货", 0), ("快货", 1), ("新来的", 0), ("慢货", 0)])
+# ---- 独家提价
+g.ForeverQuantDB.ledger = L.table_from([x for i in range(2) for x in (f"{now-9000-i}|BUY|8|0|1|1000|独家货|", f"{now-8000-i}|POST|8|0|1|{6000+i*400}|独家货|dep=1,dur=2", f"{now-7000-i}|SOLD|0|0|1|0|独家货|拍卖行")])
+g.ForeverQuantLedger.Build()
+solo = lambda relist=0: L.table_from(dict(name="独家货", item_id=101, cost=1000, target=3500, relist=relist))
+D = g.ForeverQuantPricingDecide
+h = solo(); D(h, L.table_from([])); check("只有我们在卖、自己卖出过两次（中位 60s）：挂 69s（提 15%）", h.post == 6900)
+h = solo(); D(h, L.table_from([6500])); check("只有一件同款挂 65s：提价但不越过它", 6000 < h.post < 6500)
+h = solo(); D(h, L.table_from([5000, 5200])); check("有两件同款在卖：不提，照旧跟市场价", h.post < 5000)
+h = solo(1); D(h, L.table_from([])); check("流拍过的不提", h.post < 6000)
+def two_sales(took):
+    g.ForeverQuantDB.ledger = L.table_from([x for i, pr in enumerate((6000, 7000)) for x in (f"{now-9000+i*1000}|BUY|8|0|1|1000|独家货|", f"{now-8000+i*1000}|POST|8|0|1|{pr}|独家货|dep=1,dur=2", f"{now-8000+i*1000+took}|SOLD|0|0|1|0|独家货|拍卖行")])
+    g.ForeverQuantLedger.Build()
+two_sales(300)
+check("最近两次都是 5 分钟卖掉：认作秒卖，取最近那次成交价 70s", g.ForeverQuantPricing.Fast("独家货") == 7000)
+h = solo(); D(h, L.table_from([])); check("秒卖的按上次成交价再提 15%，但一步不超过中位的 1.3 倍：挂 78s", h.post == 7800)
+two_sales(2000)
+check("卖了半个多小时：不算秒卖", g.ForeverQuantPricing.Fast("独家货") is None)
+h = solo(); D(h, L.table_from([])); check("不是秒卖：回到按中位提 15%，挂 69s", h.post == 6900)
+g.ForeverQuantDB.ledger, g.ForeverQuantDB.holdings = SAVE7
+Tr.stockAt = None
 Tr.stockAt = None
 
 # ---- 蓝色武器页的「买这把」
@@ -718,5 +833,44 @@ L.execute("TABERR = {}; for _, m in ipairs({'gear','blue','recipe','ledger','tod
 errs = list(g.TABERR.values())
 for e in errs: print("   ", e)
 check("九个页签逐个打开都不报错", not errs)
+
+# ---- 大宗套利页：游戏里拿刚扫到的价当场重算，结论要和电脑端同一套算法一致
+import math
+import os; sys.path.insert(0, os.getcwd()); from quant import wave as _wave
+_season = [0.10 * math.sin((k - 3) / 24 * 2 * math.pi) for k in range(24)]
+def _row(**kw):
+    r = dict(item_id=4338, name="Mageweave Cloth", price=560, level=560, z=0.0, trend=0.01, low_hour=21, high_hour=9, net_amp=0.16, verdict="等",
+             edge=0.0, sell_hour=9, sell_price=600, buy_hour=21, buy_price=500, bt_n=0, bt_win=0, bt_mean=0.0, days=8, stale=False, sigma=0.08, phi=0.9)
+    r.update(kw)
+    return "{ " + ", ".join(f"{k} = " + (f"'{v}'" if isinstance(v, str) else str(v).lower() if isinstance(v, bool) else str(v)) for k, v in r.items()) \
+        + ", season = { " + ", ".join(f"{x:.4f}" for x in _season) + " } }"
+def _lines(row, live):
+    L.execute("WR = " + row + "; ForeverQuantDB.waveLast = " + (live or "nil"))
+    L.execute("WL = ''; for _, c in ipairs(ForeverQuantDebugCols('tod')) do WL = WL .. tostring(c[4](WR)) .. ' | ' end; WC = ForeverQuantDebugCalc(WR)")
+    return g.WL, g.WC
+T0 = 1794520000 - (1794520000 % 3600)
+g.NOW = T0 + 1800
+H = time.localtime(T0).tm_hour
+def _pc(price, trend=0.01):
+    resid = math.log(price / 560) - _season[H]
+    m = dict(last=T0 // 3600, level=math.log(560), season=_season, resid=resid, sigma=0.08, phi=0.9, trend=trend, price=price, days=8)
+    return _wave.signal(m, 0.05, 0.08)
+txt, c = _lines(_row(), None)
+check("大宗套利：没有新扫的价就用电脑端的结论", "等" in txt and not c.live)
+txt, c = _lines(_row(), "{ [4338] = { t = %d, min = 400, qty = 900, q0 = 6 } }" % T0)
+pc = _pc(400)
+check("大宗套利：刚扫到的价明显偏低 → 当场变成买，和电脑端算法一致",
+      pc["verdict"] == "买" and c.verdict == "买" and abs(c.z - pc["z"]) < 0.01 and c.sell_hour == pc["sell_hour"] and abs(c.sell_price - pc["sell_price"]) < 1)
+check("大宗套利：最低档只有几件时写明", "最低档才 6 件" in txt)
+txt, c = _lines(_row(verdict="买"), "{ [4338] = { t = %d, min = 400, qty = 900, q0 = 6, d20 = 600 } }" % T0)
+check("大宗套利：买 20 件的均价不够赚就不提示买", c.verdict != "买" and "别追" in txt)
+txt, c = _lines(_row(trend=-0.35), "{ [4338] = { t = %d, min = 400, qty = 900 } }" % T0)
+check("大宗套利：在跌的货写别接", c.verdict == "跌势" and _pc(400, -0.35)["verdict"] == "跌势" and "跌了 35%" in txt)
+txt, c = _lines(_row(), "{ [4338] = { t = %d, min = 760, qty = 900 } }" % T0)
+check("大宗套利：价明显偏高 → 卖点，和电脑端一致", c.verdict == "卖点" and _pc(760)["verdict"] == "卖点")
+txt, c = _lines(_row(stale=True), None)
+check("大宗套利：行情太旧又没新扫的，不给买卖建议", "扫描存盘" in txt)
+L.execute("ForeverQuantDB.waveLast = nil")
+g.NOW = 1794520000
 print("全部通过" if ok else "有失败项")
 sys.exit(0 if ok else 1)

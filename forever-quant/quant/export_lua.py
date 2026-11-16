@@ -67,6 +67,46 @@ def blue_lines(blue):
     return lines + ["    },"]
 
 
+def wave_lines(wave):
+    """大宗套利页：波动模型对每种大宗货的结论（见 quant/wave.py）。夹在标记行之间，半小时单独换一次。"""
+    lines = ["    -- WAVE-BEGIN"]
+    if wave and wave.get("items"):
+        lines += ["    wave = {", f"        at = {int(wave['at'])},", "        items = {"]
+        for r in wave["items"]:
+            d, bt = r.get("depth") or {}, r.get("backtest") or {}
+            lines.append("            { " + ", ".join([
+                f"item_id = {r['item_id']}", f"name = {lua_str(r['name'])}", f"price = {int(r['price'])}", f"level = {int(r['level'])}",
+                f"z = {r['z']:.2f}", f"trend = {r.get('trend', 0):.3f}", f"low_hour = {r['low_hour']}", f"high_hour = {r['high_hour']}",
+                f"net_amp = {r['net_amp']:.3f}", f"verdict = {lua_str(r['verdict'])}", f"edge = {r['edge']:.3f}",
+                f"sell_hour = {r['sell_hour']}", f"sell_price = {int(r['sell_price'])}", f"buy_hour = {r['buy_hour']}",
+                f"buy_price = {int(r['buy_price'])}", f"q0 = {int(d.get('q0') or 0)}", f"d20 = {int(d.get('d20') or 0)}",
+                f"bt_n = {int(bt.get('n') or 0)}", f"bt_win = {int(bt.get('win') or 0)}", f"bt_mean = {bt.get('mean') or 0:.3f}",
+                f"days = {r['days']}", f"stale = {'true' if r.get('stale') else 'false'}",
+                f"thin = {'true' if r.get('thin') else 'false'}",
+                # 模型参数：游戏里拿刚扫到的价自己重算偏离和建议，不用等电脑端、不用重载
+                f"sigma = {r.get('sigma', 0):.4f}", f"phi = {r.get('phi', 0):.3f}",
+                "season = { " + ", ".join(f"{x:.3f}" for x in (r.get('season') or [])) + " }"]) + " },")
+        lines += ["        },", "    },"]
+    return lines + ["    -- WAVE-END"]
+
+
+def patch_wave(wave, path=OUT):
+    """只替换已有文件里的大宗套利段。文件还没生成过就不动（等第一次完整分析）。"""
+    p = Path(path)
+    if not p.exists():
+        return None
+    txt = p.read_text(encoding="utf-8")
+    new = "\n".join(wave_lines(wave))
+    if "    -- WAVE-BEGIN" in txt:
+        head, rest = txt.split("    -- WAVE-BEGIN", 1)
+        txt = head + new + rest.split("    -- WAVE-END", 1)[1]
+    else:
+        i = txt.rstrip().rfind("}")
+        txt = txt[:i] + new + "\n}\n"
+    p.write_text(txt, encoding="utf-8")
+    return p
+
+
 def tod_lines(tod):
     """一天里各时段的价格规律（见 quant/tod.py）。"""
     if not tod or not tod.get("items"):
@@ -131,7 +171,7 @@ def rule_lines(rule_export):
     return lines
 
 
-def export(orders, names, market, generated_at, prices_at, path=OUT, recipes=None, ah_cut=0.05, disenchant=None, watch=None, rule=None, de=None, prices=None, tod=None, blue=None):
+def export(orders, names, market, generated_at, prices_at, path=OUT, recipes=None, ah_cut=0.05, disenchant=None, watch=None, rule=None, de=None, prices=None, tod=None, blue=None, wave=None):
     lines = ["-- 由 forever-quant 生成，请勿手改。Prices from AHledger (https://ahledger.com)",
              "ForeverQuantRecommendations = {",
              f"    generated_at = {int(generated_at)},",
@@ -173,6 +213,6 @@ def export(orders, names, market, generated_at, prices_at, path=OUT, recipes=Non
     lines += ["    },"]
     if prices:        # 行情源里各物品的最低价（铜）。钓鱼页估收益用；游戏内全量扫描后会被更新鲜的价格盖掉
         lines.append("    prices = { " + ", ".join(f"[{i}] = {p}" for i, p in sorted(prices.items())) + " },")
-    lines += blue_lines(blue) + tod_lines(tod) + rule_lines(rule) + de_lines(de) + watch_lines(watch, generated_at) + ["}", ""]
+    lines += blue_lines(blue) + tod_lines(tod) + wave_lines(wave) + rule_lines(rule) + de_lines(de) + watch_lines(watch, generated_at) + ["}", ""]
     Path(path).write_text("\n".join(lines), encoding="utf-8")
     return path

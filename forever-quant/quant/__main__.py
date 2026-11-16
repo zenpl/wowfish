@@ -18,12 +18,21 @@ import sys
 import time
 from pathlib import Path
 
-from . import backtest, collector, config, database, disenchant, export_lua, gear, questiedb, risk, strategies, tod, watch, blue as bluemod
+from . import backtest, collector, config, database, disenchant, export_lua, gear, goods, inbox, ledger, questiedb, risk, strategies, tod, watch, wave, blue as bluemod
+from . import realized as real, guard
 from .config import gold
 
 
 def _ts(t):
     return time.strftime("%m-%d %H:%M", time.localtime(t))
+
+
+inbox.handler("WAVE")(wave._on_wire)
+inbox.handler("SCAN")(gear._on_wire)
+inbox.handler("LEDGER")(ledger._on_wire)
+inbox.handler("TRADE")(ledger._on_wire)
+inbox.handler("GOODS")(goods._on_wire)
+inbox.handler("UNDER")(guard._on_wire)
 
 
 def holdings(db):
@@ -229,6 +238,14 @@ def cmd_gear(cfg, db, a):
     rule = cfg.get("gear_rule")
     if rule:
         cands = gear.find_by_rule(rows, cfg["strategy"], rule, sold, max_price=cfg["capital"]["max_per_trade"], prem=prem)
+        try:                                   # 拿我们自己的成交校准：难卖的降级、目标价不超过自己的卖出价、利润按"最后能落袋多少"算
+            rm, rown, _, _ = real.build(db, rule)
+            n0, s3 = len(cands), sum(c.stars >= 3 for c in cands)
+            cands = real.adjust(cands, rm, rown, real.attrs(db), rule, cfg["strategy"])
+            if rm:
+                print(f"\n实测校准：候选 {n0} → {len(cands)} 件，三星 {s3} → {sum(c.stars >= 3 for c in cands)} 件（详情 python -m quant realized）")
+        except Exception as e:
+            print(f"\n实测校准没做成（{e}），这次按模型原样出。")
         print("\n按规则推出的热门后缀（常识 = 输出优先；数据 = 挂价明显偏贵）：")
         for key, kind_name in (("leather", "皮甲"), ("cloth", "布甲"), ("mail", "锁甲"), ("weapon", "武器"), ("jewelry_cloak", "首饰披风")):
             hs = gear.hot_suffixes(rule, key, prem)
@@ -310,7 +327,7 @@ def cmd_gear(cfg, db, a):
     names.update({o.cand.item_id: o.cand.name for o in extra})
     path = export_lua.export(all_orders, names, cfg["market"]["id"], int(time.time()), cur["scanned_at"],
                              recipes=recs, ah_cut=cfg["strategy"]["ah_cut"], disenchant=de_ops[:200], watch=watches,
-                             rule=rule_export, de=de_export, tod=_tod(cfg, db, snap), blue=_blue(cfg, db, snap),
+                             rule=rule_export, de=de_export, tod=_tod(cfg, db, snap), blue=_blue(cfg, db, snap), wave=wave.load(),
                              prices={i: q for i, q in db.execute(
                                  "SELECT item_id, min_buyout FROM quotes WHERE snapshot_id=? AND min_buyout>0 AND sold_per_day>=1",
                                  (snap["id"],))} if snap else None)
@@ -431,6 +448,32 @@ def cmd_tod(cfg, db, a):
     print("\n只有一周数据，样本少，只当参考。下次分析（或 quant gear）会把它写进插件的「时段」页。Prices from AHledger")
 
 
+def cmd_wave(cfg, db, a):
+    """大宗货价格波动：采一轮（除非 --offline），建模，打印。"""
+    path = gear.find_saved_variables(cfg)
+    if path:
+        n = wave.ingest_game(db, gear.parse_log(path.read_text(encoding="utf-8", errors="replace")))
+        print(f"游戏里自己扫的大宗货行情：新并入 {n} 个点")
+    if not a.offline:
+        print(wave.collect(cfg, db, force=a.force))
+    res = wave.analyze(cfg, db)
+    export_lua.patch_wave(res)
+    if not res["items"]:
+        sys.exit("数据还不够建模（每种货至少要 60 个小时的价）。")
+    print(f"\n{'物品':<26}{'现价':>7}{'水位':>7}{'偏离':>6}{'低谷':>6}{'高峰':>6}{'波幅':>6}{'扣费后':>7}{'建议':>5}{'预计卖点':>14}{'回测 笔/胜/均':>16}{'随便买':>7}")
+    for r in res["items"]:
+        bt = r["backtest"] or {}
+        sell = f"{r['sell_hour']:02d}点 {r['sell_price']:.0f}铜 {r['edge']*100:+.0f}%"
+        back = f"{bt.get('n', 0)}/{bt.get('win', 0)}/{bt.get('mean', 0)*100:+.0f}%" if bt else "-"
+        print(f"{r['name'][:24]:<26}{r['price']:>7.0f}{r['level']:>7.0f}{r['z']:>+6.1f}{r['low_hour']:>5}点{r['high_hour']:>5}点"
+              f"{r['amp']*100:>5.0f}%{r['net_amp']*100:>+6.0f}%{r['verdict']:>5}{sell:>16}{back:>14}{bt.get('base', 0)*100:>+6.0f}%"
+              + ("  （行情超过 3 小时没更新）" if r["stale"] else "")
+              + (f"  最低档 {r['depth']['q0']} 件，买20件均价 {r['depth']['d20']}铜" + ("，量太少不够赚" if r.get("thin") else "") if r.get("depth") else ""))
+    print("\n偏离 = 现价比'水位+这个钟点的正常高低'偏了几个标准差，负数是偏低。波幅 = 一天里高峰比低谷贵多少；扣费后 = 再扣掉拍卖行抽成。"
+          "\n回测 = 只用当时已有的数据出信号，最低价买、到预计卖点按那时最低价卖再扣抽成；'随便买'是不看信号的平均收益，用来对照。"
+          "\n最低价那一档有多少件不知道，挂上去也不保证有人买，回测是乐观估计；历史只有一周多，样本很少。Prices from AHledger")
+
+
 def cmd_marks(cfg, db, a):
     """游戏里的人工标注（要 / 不要）和当时模型的判断对照，用来找规则哪里错了。"""
     path = gear.find_saved_variables(cfg)
@@ -474,18 +517,44 @@ def cmd_auto(cfg, db, a):
     seen = (gear.latest_scans(db, 1) or [{"scanned_at": 0}])[0]["scanned_at"]
     print(f"[{time.strftime('%H:%M:%S')}] 自动分析已启动，盯着 {path.name}。游戏里扫描并存盘后这里会自动跑。Ctrl+C 退出。", flush=True)
     mtime = path.stat().st_mtime
+    next_wave = 0
     try:
         while True:
             time.sleep(2)
+            if time.time() >= next_wave:                      # 大宗货：每半小时采一次价、重算波动模型（不依赖游戏开没开）
+                next_wave = time.time() + wave.settings(cfg)["interval_minutes"] * 60
+                try:
+                    print(f"[{time.strftime('%H:%M:%S')}] 大宗货：{wave.tick(config.load(), db)}", flush=True)
+                    export_lua.patch_wave(wave.load())            # 游戏里「大宗套利」页读的就是这一段，下次重载界面生效
+                except Exception as e:
+                    print(f"[{time.strftime('%H:%M:%S')}] 大宗货这一轮出错：{e}", flush=True)
+            for kind, note in inbox.process(db, cfg):          # 像素通道：游戏里不等重载直接送来的消息，按类型分给各自的处理函数
+                print(f"[{time.strftime('%H:%M:%S')}] 像素通道 {kind}：{note}", flush=True)
+                if kind == "WAVE":
+                    export_lua.patch_wave(wave.load())
             m = path.stat().st_mtime
-            if m == mtime:
-                continue
-            mtime = m
-            time.sleep(1.5)                                   # 等游戏把文件写完
-            gear.import_scans(db, gear.parse_scans(gear.parse_log(path.read_text(encoding="utf-8", errors="replace"))))
+            if m != mtime:                                    # 游戏存盘了（重载 / 下线）：像素通道万一漏了什么，这里兜底补齐
+                mtime = m
+                time.sleep(1.5)                               # 等游戏把文件写完
+                text = path.read_text(encoding="utf-8", errors="replace")
+                try:
+                    got = wave.ingest_game(db, gear.parse_log(text))
+                    if got:
+                        wave.analyze(cfg, db)
+                        export_lua.patch_wave(wave.load())
+                        print(f"[{time.strftime('%H:%M:%S')}] 大宗货：并入游戏里自己扫的 {got} 个点，模型已重算", flush=True)
+                except Exception as e:
+                    print(f"[{time.strftime('%H:%M:%S')}] 大宗货：游戏里的扫描没并进来：{e}", flush=True)
+                try:
+                    got = ledger.import_saved(db, text)
+                    if got:
+                        print(f"[{time.strftime('%H:%M:%S')}] 记账：从存盘文件补进 {got} 条流水", flush=True)
+                except Exception as e:
+                    print(f"[{time.strftime('%H:%M:%S')}] 记账：存盘文件里的流水没并进来：{e}", flush=True)
+                gear.import_scans(db, gear.parse_scans(gear.parse_log(text)))
             latest = (gear.latest_scans(db, 1) or [{"scanned_at": 0}])[0]["scanned_at"]
             if latest <= seen:
-                continue                                      # 只是普通的重载，没有新扫描
+                continue                                      # 没有新的全量扫描（像素通道送来的和存盘里的都算）
             seen = latest
             print(f"\n[{time.strftime('%H:%M:%S')}] 发现新扫描（{_ts(latest)}），开始分析……", flush=True)
             try:
@@ -501,6 +570,31 @@ def cmd_auto(cfg, db, a):
             mtime = path.stat().st_mtime
     except KeyboardInterrupt:
         print("\n已退出")
+
+
+def cmd_ledger(cfg, db, a):
+    path = gear.find_saved_variables(cfg)
+    if path:
+        ledger.import_saved(db, path.read_text(encoding="utf-8", errors="replace"))
+    print(ledger.report(db, days=a.days, tail=a.tail))
+
+
+def cmd_goods(cfg, db, a):
+    inbox.process(db, cfg)
+    res = wave.load() or {}
+    print(goods.report(db, hours=a.hours, names={r["item_id"]: r["name"] for r in res.get("items", [])}))
+
+
+def cmd_guard(cfg, db, a):
+    inbox.process(db, cfg)
+    print(guard.report(db, hours=a.hours))
+
+
+def cmd_realized(cfg, db, a):
+    path = gear.find_saved_variables(cfg)
+    if path:
+        ledger.import_saved(db, path.read_text(encoding="utf-8", errors="replace"))
+    print(real.report(db, cfg["gear_rule"]))
 
 
 def cmd_show(cfg, db, a):
@@ -605,8 +699,13 @@ def main():
     p = sub.add_parser("gear", help="分析游戏内 /fq scan 的绿装扫描")
     p.add_argument("--file", help="指定存盘文件（默认自动找）"); p.add_argument("--top", type=int, default=30)
     p = sub.add_parser("blue", help="蓝色武器逐件的价格画像和进货线"); p.add_argument("--force", action="store_true", help="不用缓存，重新拉")
+    p = sub.add_parser("ledger", help="游戏里的买卖流水（像素通道实时送来 + 存盘文件补齐）"); p.add_argument("--days", type=int, default=1, help="看最近几天（默认 1 = 今天）"); p.add_argument("--tail", type=int, default=15, help="列出最后几条")
+    p = sub.add_parser("goods", help="大宗捡漏为什么没出手：原因汇总、最接近的几次、放宽规则会多几次"); p.add_argument("--hours", type=int, default=24)
+    p = sub.add_parser("guard", help="我们挂着的货被人压价的记录：多频繁、多深、多少到了保护性收货线"); p.add_argument("--hours", type=int, default=24)
     p = sub.add_parser("tod", help="大宗货一天里各时段的价格规律"); p.add_argument("--force", action="store_true", help="不用缓存，重新拉")
-    for name in ("trades", "report", "review", "install", "watch", "auto", "marks"):
+    p = sub.add_parser("wave", help="大宗货价格波动模型：采一轮、建模、出建议")
+    p.add_argument("--offline", action="store_true", help="不拉行情，只用已存的数据重算"); p.add_argument("--force", action="store_true", help="忽略最短拉取间隔")
+    for name in ("trades", "report", "review", "install", "watch", "auto", "marks", "realized"):
         sub.add_parser(name)
     a = ap.parse_args()
     cfg = config.load()

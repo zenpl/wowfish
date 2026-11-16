@@ -2,7 +2,8 @@
 import sys
 import lupa
 
-L = lupa.LuaRuntime(unpack_returned_tuples=True)
+from lupa import lua51            # 和游戏一样用 Lua 5.1
+L = lua51.LuaRuntime(unpack_returned_tuples=True)
 L.execute(r'''
 ForeverQuantDB = {}
 frames, now, clock = {}, 1794500000, 100

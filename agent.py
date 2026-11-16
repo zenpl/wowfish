@@ -5,6 +5,7 @@
   左上角主信号块   品红 = 分解（隔几秒按一次）；蓝色 = 买入/上架（按一次）。颜色里带着该按哪个键。
   钓鱼请求块       黄色 = 请钓鱼。游戏里 /fq fish 开关。
   状态块           绿 = 正常；红 = 背包满；橙 = 角色死亡。钓鱼时看不到它超过 8 秒 = 掉线/读条，停手。
+  数据条           插件偶尔在信号块右边闪几秒的一条彩色格子 = 它在往电脑传数据（像素通道，见 wire.py），读到就存进行情分析的收件箱。
 另外会顺带启动行情分析（~/forever-quant 的 python3 -m quant auto），游戏里扫描存盘后自动分析。
 
 用法：./agent.sh            一直开着就行，Ctrl+C 退出。只在魔兽窗口处于前台时按键。
@@ -180,6 +181,10 @@ def main():
     kb = fisher.Keyboard()
     fishing = Fishing(kb, args)
     analysis = Analysis(not args.no_analysis)
+    if sys.platform != "darwin" and os.path.isdir(analysis.dir):
+        # 像素通道：插件把扫到的行情画成数据条，这里读走，不用等重载界面。单独一个线程，游戏不在前台也照读
+        import wire
+        wire.Reader(os.path.join(analysis.dir, "data", "wire"), log).start()
     log("agent 已启动：钓鱼 / 分解 / 买入 / 上架都由游戏里的开关控制。Ctrl+C 退出。")
     de_active, de_presses, fast_total, fish_on, fish_block_said = False, 0, 0, False, None
     try:

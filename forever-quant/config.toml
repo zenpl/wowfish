@@ -238,3 +238,10 @@ jewelry_cloak = ["melee", "druid", "druid_caster", "mage", "warlock", "priest", 
 [blue]
 # 重点盯的蓝色武器（按名字）：不管日销和价位，一律进快扫的蓝武名单，出现明显低于其它挂单的就提醒 / 买入。
 watch = ["寒冰碎片", "巫术手杖", "浸毒骨矛", "纹章节杖"]
+
+[wave]
+# 大宗货价格波动模型（quant/wave.py）。电脑端每 interval_minutes 分钟从行情源记一次价；游戏插件在拍卖行开着时每半小时自己扫一次。
+top_n = 30                     # 盯成交额最大的多少种（名单只进不出）
+interval_minutes = 30
+min_listed = 200               # 在售量低于这个数的不算大宗货
+min_edge = 0.08                # 预计卖点扣掉抽成后至少比现价高 8% 才算"买"
