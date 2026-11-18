@@ -441,6 +441,12 @@ def demand_index(rule, key, label):
     return round(index, 3), wants
 
 
+def wants_note(key, index, wants, show=4):
+    """"多职业需求"那句说明：想要的人多时只列最想要的几个。"""
+    head = "、".join(f"{role_name(key, ro)} {v * 100:.0f}%" for ro, v in wants[:show])
+    return f"多职业需求（指数 {index:.2f}）：" + head + (f" 等 {len(wants)} 个" if len(wants) > show else "")
+
+
 def premium_strength(rule, key, label):
     """好词缀的需求强度（0~1）：后缀带攻强/法伤/治疗时，取会穿这类装备的职业里对它最高的权重。
     把它当主属性的职业是 1.0；只当副属性的（比如圣骑对法伤）就是副属性权重；没人要就是 0。"""
@@ -520,6 +526,9 @@ def hot_suffixes(rule, key, prem=None):
         for label in (rule.get("suffix_stats") or {}):
             if label not in ignore and suffix_value(rule, key, label)[0] >= rule.get("hot_min_value", 0.5):
                 out[label] = "常识"
+        gate = (rule.get("hot_gate") or {}).get(key)          # 按天赋的权重只管排先后；哪些后缀算热门，仍以原规则为准（见 specrule.py）
+        if gate is not None:
+            out = {label: why for label, why in out.items() if label in gate}
     want = (rule.get("wants") or {}).get(key) if not out else None
     if want:
         primary, secondary = set(want.get("primary") or []), set(want.get("secondary") or [])
@@ -664,7 +673,7 @@ def find_by_rule(rows, s, rule, sold=None, max_price=None, prem=None):
             if len(wants) > 1:
                 extra = round(min(rule.get("multi_role_cap", 15), rule.get("multi_role_bonus", 10) * sum(v for _, v in wants[1:])), 1)
                 c.score = round(c.score + extra, 1)
-                c.notes.append(f"多职业需求（指数 {index:.2f}）：" + "、".join(f"{role_name(key, ro)} {v * 100:.0f}%" for ro, v in wants))
+                c.notes.append(wants_note(key, index, wants))
             if need:
                 c.score = round(c.score + rule.get("need_bonus", 5), 1)
                 c.notes.append("特定需求：这类装备上带" + "+".join(sorted(need)) + "是专门有人找的（比如圣骑兼职奶要智力撑蓝量）；替代品只算同样带它的")
@@ -683,6 +692,10 @@ def find_by_rule(rows, s, rule, sold=None, max_price=None, prem=None):
                 c.score = round(c.score + tier_bonus, 1)
                 c.notes.insert(0, f"好词缀（攻强/法伤/治疗）：{'主属性级别的需求' if strength >= 1 else '只是副属性级别的需求'}，"
                                   f"数值系数 {mag:.2f}（按物品等级和后缀属性个数估），加 {tier_bonus} 分")
+            boost = (rule.get("suffix_boost") or {}).get(r["label"], 0)
+            if boost:
+                c.score = round(c.score + boost, 1)
+                c.notes.insert(0, f"玩家点名的词缀（{r['label']}），加 {boost} 分")
             if c.highlight:
                 c.score = round(c.score + bonus, 1)
                 c.notes.insert(0, "★ 重点：好词缀叠加主属性")

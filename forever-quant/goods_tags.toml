@@ -1,0 +1,404 @@
+# 大宗货标注表：每种货从哪来、拿去干什么、哪个等级段的人在产 / 在用。quant/tags.py 读它，python -m quant tags 看汇总。
+#
+# 这些是按经典旧世的常识填的（Forever 的材料来源整体变化不大），不是在游戏里逐条核对过的；sure = false 的是拿不准的，
+# 尤其是 Forever 新加的物品（ID 24 万以上），来源和用途留空等你补。改这个文件不用重启，下次分析就生效。
+#
+# source 来源：采矿 / 熔炼 / 剥皮 / 采药 / 人形怪掉落 / 野兽掉落 / 元素怪掉落 / 分解 / 制造 / 钓鱼
+# use    用途：冲专业（过了那一段就没人要）/ 日常消耗（一直有人要）/ 做装备（特定装备的材料）/ 包（人人要）/ 声望 / 中间货（被加工成别的）
+# level  产出它的等级段；limit 稀缺性：server = 刷新点或冷却限制，人再多也就那么多；effort = 没限制，只看有没有人愿意去打
+
+[[item]]
+id = 2771
+name = "Tin Ore"
+source = "采矿"
+level = "10-25"
+use = ["冲专业", "中间货"]
+limit = "effort"
+[[item]]
+id = 2841
+name = "Bronze Bar"
+source = "熔炼"
+level = "10-25"
+use = ["冲专业"]
+limit = "effort"
+made_from = [2771]
+[[item]]
+id = 2592
+name = "Wool Cloth"
+source = "人形怪掉落"
+level = "15-30"
+use = ["冲专业", "声望"]
+limit = "effort"
+[[item]]
+id = 2772
+name = "Iron Ore"
+source = "采矿"
+level = "25-40"
+use = ["冲专业", "中间货"]
+limit = "effort"
+[[item]]
+id = 3575
+name = "Iron Bar"
+source = "熔炼"
+level = "25-40"
+use = ["冲专业"]
+limit = "effort"
+made_from = [2772]
+[[item]]
+id = 2838
+name = "Heavy Stone"
+source = "采矿"
+level = "25-40"
+use = ["冲专业"]
+limit = "effort"
+note = "挖铁矿的副产品"
+[[item]]
+id = 4234
+name = "Heavy Leather"
+source = "剥皮"
+level = "25-35"
+use = ["冲专业"]
+limit = "effort"
+[[item]]
+id = 4306
+name = "Silk Cloth"
+source = "人形怪掉落"
+level = "25-40"
+use = ["冲专业", "声望", "中间货"]
+limit = "effort"
+[[item]]
+id = 4305
+name = "Bolt of Silk Cloth"
+source = "制造"
+level = "25-40"
+use = ["冲专业", "包"]
+limit = "effort"
+made_from = [4306]
+[[item]]
+id = 5764
+name = "Green Silk Pack"
+source = "制造"
+level = "25-40"
+use = ["包"]
+limit = "effort"
+made_from = [4305]
+note = "10 格包，成品，买家是所有人"
+[[item]]
+id = 12202
+name = "Tiger Meat"
+source = "野兽掉落"
+level = "30-40"
+use = ["冲专业", "日常消耗"]
+limit = "effort"
+note = "烹饪"
+[[item]]
+id = 3858
+name = "Mithril Ore"
+source = "采矿"
+level = "35-50"
+use = ["冲专业", "中间货"]
+limit = "effort"
+[[item]]
+id = 3860
+name = "Mithril Bar"
+source = "熔炼"
+level = "35-50"
+use = ["冲专业", "做装备"]
+limit = "effort"
+made_from = [3858]
+[[item]]
+id = 7912
+name = "Solid Stone"
+source = "采矿"
+level = "35-50"
+use = ["冲专业"]
+limit = "effort"
+note = "挖秘银矿的副产品"
+[[item]]
+id = 8069
+name = "Crafted Solid Shot"
+source = "制造"
+level = "35-50"
+use = ["日常消耗"]
+limit = "effort"
+note = "工程做的子弹，猎人一直在烧"
+[[item]]
+id = 4304
+name = "Thick Leather"
+source = "剥皮"
+level = "35-48"
+use = ["冲专业", "做装备"]
+limit = "effort"
+[[item]]
+id = 8167
+name = "Turtle Scale"
+source = "剥皮"
+level = "40-50"
+use = ["做装备"]
+limit = "effort"
+note = "龟壳锁甲套（猎人 / 萨满 40 多级）"
+[[item]]
+id = 4338
+name = "Mageweave Cloth"
+source = "人形怪掉落"
+level = "40-50"
+use = ["冲专业", "声望", "中间货", "日常消耗"]
+limit = "effort"
+note = "绷带也用它"
+[[item]]
+id = 4339
+name = "Bolt of Mageweave"
+source = "制造"
+level = "40-50"
+use = ["冲专业", "包"]
+limit = "effort"
+made_from = [4338]
+[[item]]
+id = 10050
+name = "Mageweave Bag"
+source = "制造"
+level = "40-50"
+use = ["包"]
+limit = "effort"
+made_from = [4339]
+note = "12 格包"
+[[item]]
+id = 10051
+name = "Red Mageweave Bag"
+source = "制造"
+level = "40-50"
+use = ["包"]
+limit = "effort"
+made_from = [4339]
+note = "12 格包"
+[[item]]
+id = 11137
+name = "Vision Dust"
+source = "分解"
+level = "36-45"
+use = ["冲专业", "日常消耗"]
+limit = "effort"
+note = "附魔材料，供给跟着这一段绿装的价走"
+[[item]]
+id = 7067
+name = "Elemental Earth"
+source = "元素怪掉落"
+level = "35-50"
+use = ["做装备", "冲专业"]
+limit = "effort"
+[[item]]
+id = 7079
+name = "Globe of Water"
+source = "元素怪掉落"
+level = "40-50"
+use = ["做装备"]
+limit = "effort"
+[[item]]
+id = 4589
+name = "Long Elegant Feather"
+source = "野兽掉落"
+level = "40-50"
+use = ["做装备"]
+limit = "effort"
+[[item]]
+id = 12207
+name = "Giant Egg"
+source = "野兽掉落"
+level = "40-55"
+use = ["冲专业", "日常消耗"]
+limit = "effort"
+note = "烹饪"
+[[item]]
+id = 8838
+name = "Sungrass"
+source = "采药"
+level = "45-55"
+use = ["日常消耗", "冲专业"]
+limit = "effort"
+note = "药水材料"
+[[item]]
+id = 8846
+name = "Gromsblood"
+source = "采药"
+level = "48-58"
+use = ["日常消耗"]
+limit = "effort"
+note = "药水 / 合剂材料"
+[[item]]
+id = 11176
+name = "Dream Dust"
+source = "分解"
+level = "46-55"
+use = ["冲专业", "日常消耗"]
+limit = "effort"
+[[item]]
+id = 8170
+name = "Rugged Leather"
+source = "剥皮"
+level = "45-60"
+use = ["冲专业", "做装备"]
+limit = "effort"
+[[item]]
+id = 10620
+name = "Thorium Ore"
+source = "采矿"
+level = "50-60"
+use = ["冲专业", "中间货"]
+limit = "effort"
+[[item]]
+id = 12359
+name = "Thorium Bar"
+source = "熔炼"
+level = "50-60"
+use = ["冲专业", "做装备"]
+limit = "effort"
+made_from = [10620]
+[[item]]
+id = 12365
+name = "Dense Stone"
+source = "采矿"
+level = "50-60"
+use = ["冲专业"]
+limit = "effort"
+note = "挖瑟银矿的副产品"
+[[item]]
+id = 14047
+name = "Runecloth"
+source = "人形怪掉落"
+level = "50-60"
+use = ["冲专业", "声望", "中间货", "日常消耗"]
+limit = "effort"
+note = "满级后声望和绷带一直要"
+[[item]]
+id = 14048
+name = "Bolt of Runecloth"
+source = "制造"
+level = "50-60"
+use = ["冲专业", "包", "做装备"]
+limit = "effort"
+made_from = [14047]
+[[item]]
+id = 13463
+name = "Dreamfoil"
+source = "采药"
+level = "55-60"
+use = ["日常消耗"]
+limit = "effort"
+note = "团队药水 / 合剂的主料，开团本后需求才上来"
+[[item]]
+id = 13465
+name = "Mountain Silversage"
+source = "采药"
+level = "56-60"
+use = ["日常消耗"]
+limit = "effort"
+note = "合剂材料"
+[[item]]
+id = 16202
+name = "Lesser Eternal Essence"
+source = "分解"
+level = "51-60"
+use = ["日常消耗", "冲专业"]
+limit = "effort"
+note = "满级附魔材料"
+[[item]]
+id = 16203
+name = "Greater Eternal Essence"
+source = "分解"
+level = "51-60"
+use = ["日常消耗", "冲专业"]
+limit = "effort"
+note = "满级附魔材料"
+[[item]]
+id = 7078
+name = "Essence of Fire"
+source = "元素怪掉落"
+level = "50-60"
+use = ["做装备", "日常消耗"]
+limit = "effort"
+[[item]]
+id = 12803
+name = "Living Essence"
+source = "元素怪掉落"
+level = "50-60"
+use = ["做装备"]
+limit = "effort"
+[[item]]
+id = 12820
+name = "Winterfall Firewater"
+source = "人形怪掉落"
+level = "55-60"
+use = ["日常消耗", "声望"]
+limit = "effort"
+note = "冬泉谷熊怪掉的增益药"
+[[item]]
+id = 13926
+name = "Golden Pearl"
+source = "钓鱼"
+level = "45-60"
+use = ["做装备", "日常消耗"]
+limit = "server"
+note = "蚌里开出来的，稀有；也可能来自怪掉的蚌"
+[[item]]
+id = 12363
+name = "Arcane Crystal"
+source = "采矿"
+level = "55-60"
+use = ["做装备"]
+limit = "server"
+note = "富瑟银矿脉稀有产出；做奥金锭（炼金有冷却）"
+[[item]]
+id = 15417
+name = "Devilsaur Leather"
+source = "剥皮"
+level = "55-60"
+use = ["做装备"]
+limit = "server"
+note = "安戈洛的魔暴龙就那几只，经典服里长期有人控场"
+[[item]]
+id = 15416
+name = "Black Dragonscale"
+source = "剥皮"
+level = "50-60"
+use = ["做装备"]
+limit = "effort"
+note = "黑龙鳞套（火抗）；10 天涨了 5 倍，值得单独看是不是有人收"
+
+# ---- 拿不准的：Forever 新加的物品，或者价格和经典服的常识对不上的 ----
+[[item]]
+id = 8396
+name = "Vulture Gizzard"
+sure = false
+source = "野兽掉落"
+note = "经典服里只是任务物品，不值钱；这里卖 2 金多，用途肯定变了"
+[[item]]
+id = 249409
+name = "Cerulean Dye"
+sure = false
+note = "Forever 新物品"
+[[item]]
+id = 249399
+name = "Frilled Lichen"
+sure = false
+note = "Forever 新物品"
+[[item]]
+id = 249429
+name = "Pristine Scale"
+sure = false
+note = "Forever 新物品"
+[[item]]
+id = 249274
+name = "Stranglevine"
+sure = false
+note = "Forever 新物品"
+[[item]]
+id = 248825
+name = "Fel Leather"
+sure = false
+note = "Forever 新物品"
+[[item]]
+id = 274964
+name = "Mote of Unstable Magic"
+sure = false
+use = ["声望"]
+note = "Forever 新物品。网上的帖子说（没在游戏里核对）：48 级可重复任务 More Unstable Magic，5 个换 65 银加大地之环声望，只到尊敬；所以 13 银一个是有人托底的价，现价正好落在这附近"

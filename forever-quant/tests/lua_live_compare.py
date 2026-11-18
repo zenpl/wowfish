@@ -4,9 +4,10 @@
 import sys
 import lupa
 sys.path.insert(0, ".")
-from quant import config, database, gear
+from quant import config, database, gear, specrule
 
 cfg = config.load(); db = database.connect(cfg["db_path"])
+cfg["gear_rule"] = specrule.load(cfg, cfg["gear_rule"])            # 和 quant gear 一样：换成按天赋的权重
 scan = gear.latest_scans(db)[0]; rows = gear.load(db, scan["id"])
 prem = gear.suffix_premium(rows)
 py = gear.find_by_rule(rows, cfg["strategy"], cfg["gear_rule"], max_price=cfg["capital"]["max_per_trade"], prem=prem)

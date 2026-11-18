@@ -381,13 +381,21 @@ g.ForeverQuantDB.holdings = L.table()
 g.ForeverQuantDB.ledger = L.table_from([f"{now-9000}|BUY|8|0|1|1000|卖出过的|", f"{now-8000}|POST|8|0|1|5000|卖出过的|dep=1,dur=2", f"{now-7000}|SOLD|0|0|1|0|卖出过的|拍卖行"])
 Tr.stockAt = None; g.ForeverQuantDB.buyNew = None
 check("卖出过的货：照买", g.ForeverQuantVerdict(gop("卖出过的")) == "buy")
-check("没卖出过的新货：不自动买", g.ForeverQuantVerdict(gop("新货")) == "new")
-w = gop("新货"); w.marked, w.wantGap = "want", 0
-check("你亲手标「要」的新货：照买", g.ForeverQuantVerdict(w) == "buy")
-lowgap = gop("新货"); lowgap.target_unit_price = 1100
-check("本来就不买的新货：照旧显示原来的结论", g.ForeverQuantVerdict(lowgap) != "new")
+check("从没经手过的新货：不拦，照评分买", g.ForeverQuantVerdict(gop("新货")) == "buy")
+g.ForeverQuantDB.ledger = L.table_from([f"{now-9000}|BUY|8|0|1|1000|卖出过的|", f"{now-8000}|POST|8|0|1|5000|卖出过的|dep=1,dur=2", f"{now-7000}|SOLD|0|0|1|0|卖出过的|拍卖行",
+                                        f"{now-6000}|BUY|9|0|1|1000|挂着没卖|", f"{now-5000}|POST|9|0|1|5000|挂着没卖|dep=1,dur=2"])
+g.ForeverQuantDB.holdings = L.table_from([L.table_from({"name": "刚买还没挂"})])
+Tr.stockAt = None
+check("挂着还没卖出过的：不再加仓", g.ForeverQuantVerdict(gop("挂着没卖")) == "new")
+check("刚买进、还在手里没挂的：不再加仓", g.ForeverQuantVerdict(gop("刚买还没挂")) == "new")
+check("卖出过的货不受影响", g.ForeverQuantVerdict(gop("卖出过的")) == "buy")
+w = gop("挂着没卖"); w.marked, w.wantGap = "want", 0
+check("你亲手标「要」的：照买", g.ForeverQuantVerdict(w) == "buy")
+lowgap = gop("挂着没卖"); lowgap.target_unit_price = 1100
+check("本来就不买的：照旧显示原来的结论", g.ForeverQuantVerdict(lowgap) != "new")
 g.ForeverQuantDB.buyNew = True; Tr.stockAt = None
-check("/fq new on：新货也买", g.ForeverQuantVerdict(gop("新货")) == "buy")
+check("/fq new on：没卖出过的也接着买", g.ForeverQuantVerdict(gop("挂着没卖")) == "buy")
+g.ForeverQuantDB.holdings = L.table()
 # ---- 保护性收货
 def sold_then_open(name, n_sold, opens):
     out = []
@@ -538,13 +546,29 @@ g.ForeverQuantDB.known = L.table_from({"a": kn(1, 1), "b": kn(2, 2), "c": kn(3, 
 g.ForeverQuantDB.marks["4:7"] = "no"; g.ForeverQuantDB.marks["1:7"] = "want"
 order = [e.kn.id for e in Pl.Build().values()]
 check("池子：标「要」的最先；标「不要」的不进", order[0] == 1 and 4 not in order and sorted(order) == [1, 2, 3])
+# 规则换了：旧的"到过几星"作废；标「要」的还在池里；同一版本再调一次不动
+g.ForeverQuantDB.ruleVer = "旧版本"
+n = Pl.RuleReset()
+order = [e.kn.id for e in Pl.Build().values()]
+check("规则换了：到过二星三星的旧记录清掉（3 件），只剩标「要」的在池里",
+      n == 3 and order == [1] and g.ForeverQuantDB.known["c"].best is None and g.ForeverQuantDB.known["c"].stars == 1
+      and g.ForeverQuantDB.known["c"].verified is False and g.ForeverQuantDB.ruleAt is not None)
+g.ForeverQuantDB.known["b"].best = 3
+check("规则没变：再调一次不清", Pl.RuleReset() == 0 and g.ForeverQuantDB.known["b"].best == 3)
 g.ForeverQuantDB.marks = L.table()
 g.ForeverQuantDB.known = L.table_from({"a": kn(51, 3, target=4000, buy=1000), "b": kn(52, 2, target=9000, buy=1000), "c": kn(53, 2, target=3500, buy=1000),
                                        "d": kn(54, 3, target=2500, buy=500)})
 g.ForeverQuantDB.ledger = L.table_from([f"{T}|POST|53|0|1|3500|货53|dep=1", f"{T+5}|SOLD|0|0|1|0|货53|"])
 Pl.soldAt = None
-check("优先级：差价 × 卖出加成；卖过的小货排在同档没卖过的前面，但挤不掉大差价的；能卖价不到 30s 的不进池",
-      [e.kn.id for e in Pl.Build().values()] == [52, 53, 51])
+Tr.stockAt = None
+check("优先级：好卖的在前——卖出过的排在没卖出过的前面，没卖出过的之间按差价；能卖价不到 30s 的不进池",
+      [e.kn.id for e in Pl.Build().values()] == [53, 52, 51])
+g.ForeverQuantDB.ledger = L.table_from([f"{T}|POST|53|0|1|3500|货53|dep=1", f"{T+5}|SOLD|0|0|1|0|货53|",
+                                        f"{T}|POST|51|0|1|4000|货51|dep=1", f"{T+5}|SOLD|0|0|1|0|货51|", f"{T+9}|POST|51|0|1|4000|货51|dep=1", f"{T+15}|SOLD|0|0|1|0|货51|"])
+Tr.stockAt = None
+check("卖出过两次的排在卖出过一次的前面", [e.kn.id for e in Pl.Build().values()] == [51, 53, 52] and Pl.Sell("货51")[1] == 2)
+g.ForeverQuantDB.ledger = L.table()
+Tr.stockAt = None
 g.ForeverQuantDB.known = L.table_from({str(i): kn(i, 3, target=3000 + i * 10) for i in range(1, 131)})
 ids = [e.kn.id for e in Pl.Build().values()]
 check("池子封顶 100 件，留下的是差价最大的", len(ids) == 100 and min(ids) == 31)
@@ -555,7 +579,19 @@ g.ForeverQuantDB.favCap = None
 L.execute("ForeverQuantRecommendations.blue = ForeverQuantRecommendations.blue or { at = 0, items = {} }")
 L.execute("table.insert(ForeverQuantRecommendations.blue.items, { item_id = 900, name = '测试蓝剑', kind = '单手剑', req = 19, ilvl = 24, cur = 80000, qty = 5, typ = 80000, low = 70000, high = 90000, recent = 80000, spd = 10, points = 100, snipe = '小号', line = 48000, ref = 80000, tier = 'A' })"); L.execute("ForeverQuantPool.tiers = nil")
 g.ForeverQuantDB.known = L.table_from({str(i): kn(i, 3, target=3000 + i * 10) for i in range(1, 131)})
-check("蓝武不占偏好池的位子", not [e for e in Pl.Build().values() if e.kn.id == 900] and len(list(Pl.Build().values())) == 100)
+bl = list(Pl.Build().values())
+check("蓝装也进偏好池：绿装够多时蓝装占自己那份（这里只有 1 把），总数不超过 100，绿装让出 1 个位子",
+      len(bl) == 100 and bl[-1].kn.id == 900 and Pl.nBlue == 1 and Pl.nGreen == 99 and bl[-1].ilvl == 24)
+g.ForeverQuantDB.known = L.table()
+for i in range(901, 961):
+    L.execute("table.insert(ForeverQuantRecommendations.blue.items, { item_id = %d, name = '蓝%d', ilvl = 30, spd = %d, snipe = '走量', line = 10000, ref = 20000, tier = '%s' })" % (i, i, i - 900, "A" if i % 2 else "C"))
+bl = list(Pl.Build().values())
+check("没有绿装时蓝装可以多占：61 把全进；A 档排在 C 档前面，同档日销高的在前",
+      len(bl) == 61 and bl[0].kn.id == 959 and [e.kn.tier for e in bl[:31]].count("A") == 31)
+g.ForeverQuantDB.known = L.table_from({str(i): kn(i, 3, target=3000 + i * 10) for i in range(1, 131)})
+bl = list(Pl.Build().values())
+check("绿装蓝装都多：蓝装占 40，绿装占 60", Pl.nBlue == 40 and Pl.nGreen == 60 and len(bl) == 100)
+L.execute("for i = #ForeverQuantRecommendations.blue.items, 1, -1 do if ForeverQuantRecommendations.blue.items[i].item_id > 900 then table.remove(ForeverQuantRecommendations.blue.items, i) end end")
 ents = Pl.BlueEntries()
 check("要盯的蓝武单独成一份名单，带着档位", ents[900] is not None and ents[900].kn.tier == "A" and "小号" in ents[900].kn.blue)
 mk = lambda iid, price, suf=0: L.table_from(dict(itemKey=L.table_from(dict(itemID=iid, itemSuffix=suf, itemLevel=24)), minPrice=price))
@@ -613,6 +649,7 @@ Pl.SetBudget(0); Pl.blueHeldAt = None
 check("预算填 0：不自动买", g.ForeverQuantVerdict(o) == "look")
 Pl.SetBudget(30)
 # 蓝装捡漏页：和绿装一样是一张候选表
+L.execute("ForeverQuantRecommendations.blue.guide = nil")      # 真实数据里按职业整理的那一段先拿掉：下面先测没有它时的老样子，再放一份假的测
 L.execute("ForeverQuantPool.blueLive = { [900] = { price = 40000, qty = 5 } }; ForeverQuantPool.blueLiveAt = time(); ForeverQuantPool.blueOps = ForeverQuantPool.blueOps or {}")
 g.ForeverQuantPool.blueOps[900] = o
 L.execute("ForeverQuantDebugGo('blue')")
@@ -637,10 +674,46 @@ L.execute("ForeverQuantPool.blueLive[900].price = 40000; ForeverQuantLedger.blue
 bl = list(L.eval("ForeverQuantRecommendations.blueList").values())
 heads = [str(r.head) for r in bl if r.head]
 hr = [r for r in bl if r.heldRow]
-check("蓝装页分三段：我持有的、扫到的低价货、其余", len(heads) == 3 and "我持有的" in heads[0] and "扫到的低价货" in heads[1] and "其余" in heads[2] and bl[0].head)
+check("蓝装页分段：我持有的、扫到的低价货、架上能买的、现在没货的", len(heads) == 4 and "我持有的" in heads[0] and "扫到的低价货" in heads[1] and "架上能买的" in heads[2] and "没货" in heads[3] and bl[0].head)
+_plain = [r for r in bl if not r.head and not r.heldRow]
+_deals = sum(1 for r in _plain if r.vcode in ("buy", "look", "check"))
+check("架上能买的默认展开、都是有现价的；没货的默认收起", all((r.now or 0) > 0 for r in _plain))
+L.execute("ForeverQuantDB.blueOpen.shelfHide = true; ForeverQuantDB.blueOpen.gone = true; ForeverQuantDebugGo('blue')")
+_p2 = [r for r in L.eval("ForeverQuantRecommendations.blueList").values() if not r.head and not r.heldRow]
+check("点标题：架上的收起、没货的展开", len(_p2) > len(_plain) and all(r.vcode in ("buy", "look", "check") or (r.now or 0) <= 0 for r in _p2))
+L.execute("ForeverQuantDB.blueOpen.shelfHide = nil; ForeverQuantDB.blueOpen.gone = nil; ForeverQuantDebugGo('blue')")
+# 账上有"买了没挂"、但背包和待上架名单里都没有的：不在手里，不该出现在「我持有的」
+_led, _hold = g.ForeverQuantDB.ledger, g.ForeverQuantDB.holdings
+g.ForeverQuantDB.holdings = L.table_from([])
+L.execute("ForeverQuantLedger.BagNames = EMPTY_BAG; ForeverQuantDebugGo('blue')")
+_g = [r for r in L.eval("ForeverQuantRecommendations.blueList").values() if r.heldRow]
+check("账上有、手里没有的蓝武不算待挂（仇杀卖光后还显示待挂 3 把）", len(_g) == 1 and "待挂" not in str(_g[0].vtext) and "在挂 2" in str(_g[0].vtext))
+g.ForeverQuantDB.holdings = _hold
+L.execute("ForeverQuantLedger.BagNames = ALL_IN_HAND; ForeverQuantDebugGo('blue')")
 check("持有的一种一行：在挂 2 把、待挂 1 把，成本取平均，卖价取挂着的最低价", len(hr) == 1 and hr[0].now == 42000 and hr[0].tgt == 70000 and "在挂 2" in hr[0].vtext and "待挂 1" in hr[0].vtext and "7g" in hr[0].whyLine.replace("0s", "").replace(" ", ""))
 cols = [c[4] for c in g.ForeverQuantDebugCols("blue").values()]
 check("段标题那一行只有第一格有字，持有那一行每格都算得出来", all(f(bl[0]) == "" for f in cols[1:]) and all(isinstance(f(hr[0]), str) for f in cols))
+# 按职业看：职业标题点开后，按等级段 / 用法列出蓝武；能交易的沿用行情那一行（带现价），不能交易的写着来源
+L.execute("""ForeverQuantRecommendations.blue.guide = { { cls = '战士', bands = { { band = '20 级段', lo = 20, hi = 29, roles = { { role = '单手武器', unit = '等效秒伤', items = {
+    { id = 901, name = '副本剑', bop = true, score = 23.5, txt = '单手剑 28级', src = '剃刀沼泽 · 某首领', pick = '30 级配装榜首选' },
+    { id = 900, name = '测试蓝剑', bop = false, score = 22.1, txt = '单手剑 19级', src = '', pick = '' },
+    { id = 902, name = '没行情的剑', bop = false, score = 20.0, txt = '单手剑 25级', src = '', pick = '' } } } } } } },
+  { cls = '法师', bands = {} } }""")
+L.execute("ForeverQuantDB.blueOpen = nil; ForeverQuantDebugGo('blue')")
+gl = list(L.eval("ForeverQuantRecommendations.blueList").values())
+tg = [r for r in gl if r.toggle]
+check("按职业看：每个职业一行标题，默认收起；架上那张平铺的表照样在", [r.toggle for r in tg] == ["shelfHide", "gone", "战士", "法师"] and not [r for r in gl if r.guide]
+      and [r for r in gl if not r.head and not r.heldRow and (r.now or 0) > 0])
+L.execute("ForeverQuantDB.blueOpen['战士'] = true; ForeverQuantDebugGo('blue')")
+gl = list(L.eval("ForeverQuantRecommendations.blueList").values())
+gr = [r for r in gl if r.guide]
+check("展开后按分数列出三把：不能交易的写来源和配装榜，能交易的带现价", [r.item_id for r in gr] == [901, 900, 902] and gr[0].bop and "剃刀沼泽" in gr[0].whyLine and "配装榜" in gr[0].whyLine
+      and gr[1].market and gr[1].now == 40000 and not gr[2].market and gr[2].now == 0)
+check("这几行每一格都画得出来：不可交易 / 现价 / 没行情", "不可交易" in cols[2](gr[0]) and "4g" in cols[2](gr[1]) and "没行情" in cols[2](gr[2]) and all(isinstance(f(r), str) for f in cols for r in gr))
+L.execute("""local function pick() for _, r in ipairs(ForeverQuantRecommendations.blueList) do if r.guide and r.item_id == 900 then return r end end end
+    GUIDE_A = pick(); ForeverQuantDebugGo('blue'); GUIDE_B = pick()""")
+check("刷新后还是同一个行对象（「买」按钮靠它防重复下单）", L.eval("GUIDE_A ~= nil and rawequal(GUIDE_A, GUIDE_B)"))
+L.execute("ForeverQuantRecommendations.blue.guide = nil")
 g.ForeverQuantDB.ledger, g.ForeverQuantDB.holdings = SAVE9
 L.execute("ForeverQuantPool.blueLive = nil; ForeverQuantRecommendations.blueList = nil; ForeverQuantDebugGo('gear')")
 # 控价的货
@@ -846,7 +919,7 @@ def _row(**kw):
         + ", season = { " + ", ".join(f"{x:.4f}" for x in _season) + " } }"
 def _lines(row, live):
     L.execute("WR = " + row + "; ForeverQuantDB.waveLast = " + (live or "nil"))
-    L.execute("WL = ''; for _, c in ipairs(ForeverQuantDebugCols('tod')) do WL = WL .. tostring(c[4](WR)) .. ' | ' end; WC = ForeverQuantDebugCalc(WR)")
+    L.execute("WL = ForeverQuantDebugTod.Verdict(WR) .. ' | ' .. ForeverQuantDebugTod.Action(WR); WC = ForeverQuantDebugCalc(WR)")
     return g.WL, g.WC
 T0 = 1794520000 - (1794520000 % 3600)
 g.NOW = T0 + 1800
@@ -870,6 +943,49 @@ txt, c = _lines(_row(), "{ [4338] = { t = %d, min = 760, qty = 900 } }" % T0)
 check("大宗套利：价明显偏高 → 卖点，和电脑端一致", c.verdict == "卖点" and _pc(760)["verdict"] == "卖点")
 txt, c = _lines(_row(stale=True), None)
 check("大宗套利：行情太旧又没新扫的，不给买卖建议", "扫描存盘" in txt)
+# ---- 大宗套利页的新样子：估值 / 挂单分段 / 点一段收
+_scan = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "addon", "ForeverQuant", "Scan.lua"), encoding="utf-8").read()
+L.execute("C_AuctionHouse = C_AuctionHouse or {}\n" + _scan[_scan.index("-- GOODS-BEGIN"):_scan.index("-- GOODS-END")])
+L.execute("HAVE_GOODS = ForeverQuantGoods ~= nil")
+if g.HAVE_GOODS:
+    L.execute("""
+        local now = time()
+        ForeverQuantDB.waveAt = now
+        ForeverQuantDB.wave = {}
+        for i = 1, 20 do table.insert(ForeverQuantDB.wave, string.format("#WAVE|%d|7079|6000|150|0|0|0", now - i * 600)) end
+        ForeverQuantDB.waveLast = { [7079] = { t = now, min = 3088, qty = 291, tiers = {
+            {price=3088,qty=19},{price=3188,qty=6},{price=3200,qty=1},{price=3700,qty=3},{price=3900,qty=13},{price=4500,qty=4},{price=5100,qty=19},{price=5200,qty=8} } },
+          [4338] = { t = now, min = 560, qty = 900 } }
+        ForeverQuantGoods.hist = nil
+        ForeverQuantDebugTod.cache, ForeverQuantDebugTod.open, ForeverQuantDebugTod.keep = nil, {}, {}
+        ForeverQuantDebugGo('tod')
+        TR = ForeverQuantDebugTod.Rows()
+        TCOL = ForeverQuantDebugCols('tod')
+        function TLINE(r) local t = '' for _, c in ipairs(TCOL) do t = t .. tostring(c[4](r)) .. ' | ' end return t end
+    """)
+    tr = list(g.TR.values())
+    top = [r for r in tr if r.item_id == 7079][0]
+    _ids = [r.item_id for r in tr]
+    L.execute("for i, r in ipairs(TR) do if r.item_id == 7079 then TI = i end end")
+    check("大宗页：一种货一行，有估值和分段，比估值便宜得多的排在估值附近的前面", _ids.index(7079) < _ids.index(4338) and top.value == 6000 and len(list(top.segs.values())) == 5 and not [r for r in tr if r.seg])
+    line = g.TLINE(top)
+    check("大宗页：一行里写出各段的价和件数", "30s88c" in line and "×26" in line and "37s" in line and "×13" in line and "最低段比估值低 49%" in line)
+    L.execute("local ah = AuctionHouseFrame; AuctionHouseFrame = nil; ForeverQuantTodClick(TR[TI]); AuctionHouseFrame = ah; ForeverQuantGoods.look = nil; TR = ForeverQuantDebugTod.Rows()")
+    tr = list(g.TR.values())
+    subs = [r for r in tr if r.seg]
+    check("大宗页：点货名展开，一段一行，写着收到这一段为止的件数、花费和净赚", len(subs) == 5 and subs[2].sg.cumQty == 42 and subs[2].sg.cumCost == 142800 and "42 件" in g.TLINE(subs[2]) and "净赚" in g.TLINE(subs[2]))
+    L.execute("""AuctionHouseFrame = AuctionHouseFrame or {}; local old = AuctionHouseFrame.IsShown; AuctionHouseFrame.IsShown = function() return true end
+        local m = GetMoney; GetMoney = function() return 5000000 end
+        TOK, TWHY = ForeverQuantGoods.Take(7079, 3); TQ = ForeverQuantGoods.queue[1]
+        TOK2, TWHY2 = ForeverQuantGoods.Take(7079, 3)
+        GetMoney = function() return 20000 end; ForeverQuantGoods.queue = {}
+        TOK3, TWHY3 = ForeverQuantGoods.Take(7079, 3)
+        ForeverQuantGoods.queue = {}; GetMoney = m; AuctionHouseFrame.IsShown = old""")
+    check("大宗页：收到第 3 段 = 42 件 14.28 金，挂价取下一段下面 1 铜；重复点不重复买；钱不够不买",
+          g.TOK and g.TQ.qty == 42 and g.TQ.cost == 142800 and g.TQ.sell == 4499 and g.TQ.manual and not g.TOK2 and not g.TOK3 and "钱不够" in str(g.TWHY3))
+    L.execute("""TN = 0; for _, r in ipairs(TR) do if r.item_id == 4338 then TN = TN + 1; TL = TLINE(r) end end""")
+    check("大宗页：没看明细的货也列出来，写着点一下查各段", g.TN == 1 and "点一下查各段" in str(g.TL))
+    L.execute("ForeverQuantTodClick(TR[TI]); ForeverQuantDB.wave = nil; ForeverQuantDB.waveLast = nil; ForeverQuantGoods.hist = nil; ForeverQuantDebugTod.cache = nil")
 L.execute("ForeverQuantDB.waveLast = nil")
 g.NOW = 1794520000
 print("全部通过" if ok else "有失败项")

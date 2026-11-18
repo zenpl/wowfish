@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 from . import backtest, collector, config, database, disenchant, export_lua, gear, goods, inbox, ledger, questiedb, risk, strategies, tod, watch, wave, blue as bluemod
-from . import realized as real, guard
+from . import realized as real, guard, tags, news, blueguide, specrule
 from .config import gold
 
 
@@ -235,7 +235,7 @@ def cmd_gear(cfg, db, a):
     except Exception as e:
         print(f"\n分解套利：拿不到材料行情（{e}），跳过。")
     watches = run_watch(cfg, db, rows)
-    rule = cfg.get("gear_rule")
+    rule = specrule.load(cfg, cfg.get("gear_rule"))        # 谁想要什么属性：换成按天赋的权重（见 quant/specrule.py）
     if rule:
         cands = gear.find_by_rule(rows, cfg["strategy"], rule, sold, max_price=cfg["capital"]["max_per_trade"], prem=prem)
         try:                                   # 拿我们自己的成交校准：难卖的降级、目标价不超过自己的卖出价、利润按"最后能落袋多少"算
@@ -287,12 +287,13 @@ def cmd_gear(cfg, db, a):
             premium_bonus=rule.get("premium_bonus", 12), effect_premium_ratio=rule.get("effect_premium_ratio", 0.7),
             effect_keywords=rule.get("effect_keywords") or [], tier={}, need={}, need_bonus=rule.get("need_bonus", 5),
             multi={}, multi_note={}, multi_n={}, role_short={}, premium_full_level=rule.get("premium_full_level", 34),
-            nstats={l: len(v) for l, v in (rule.get("suffix_stats") or {}).items()}, stars_3=rule.get("stars_3", 85), stars_2=rule.get("stars_2", 55),
+            nstats={l: len(v) for l, v in (rule.get("suffix_stats") or {}).items()}, boost=dict(rule.get("suffix_boost") or {}), stars_3=rule.get("stars_3", 85), stars_2=rule.get("stars_2", 55),
             stats_cn={l: gear.stats_cn(rule, l) for l in (rule.get("suffix_stats") or {})},
             hot={k: gear.hot_suffixes(rule, k, prem) for k in (rule.get("wearers") or {})},
             value={}, star={}, role={}, ok={}, role_key={}, role_value={},
             stats=rule.get("suffix_stats") or {})
     if rule_export:
+        rule_export["ver"] = export_lua.rule_version(rule)
         labels = set(rule.get("suffix_stats") or {})
         for k in rule_export["hot"]:
             sv = {l: gear.suffix_value(rule, k, l) for l in labels}
@@ -312,8 +313,7 @@ def cmd_gear(cfg, db, a):
                     rule_export["multi"][k][l] = round(min(rule.get("multi_role_cap", 15),
                                                            rule.get("multi_role_bonus", 10) * sum(v for _, v in wants[1:])), 1)
                     rule_export["multi_n"][k][l] = len(wants)
-                    rule_export["multi_note"][k][l] = f"多职业需求（指数 {index:.2f}）：" + "、".join(
-                        f"{gear.role_name(k, ro)} {v * 100:.0f}%" for ro, v in wants)
+                    rule_export["multi_note"][k][l] = gear.wants_note(k, index, wants)
             # 特定需求属性：导出成字符串（比如 "int"），插件里用它判断替代品是否也带
             rule_export["need"][k] = {l: "+".join(sorted(gear.needed_stats(rule, k, l))) for l in labels if gear.needed_stats(rule, k, l)}
         for role in (rule.get("roles") or {}):          # 每个职业下各后缀的价值：找替代品时要按同一个职业比
@@ -404,14 +404,26 @@ def _blue(cfg, db, snap):
             # 要读面板的武器：42 级以下的蓝色和绿色武器全部（不管拍卖行现在有没有货），插件把提示文字存下来，
             # 电脑端拿来比"这把蓝武比同等级段的绿武好多少"
             gdb = bluemod.gear_db(cfg)
-            b["ref_ids"] = sorted(i for i, v in gdb.items() if v["cls"] == 2 and v["q"] in (2, 3) and 5 <= v["req"] <= 42)
+            b["ref_ids"] = sorted(i for i, v in gdb.items() if v["cls"] == 2 and v["q"] in (2, 3) and 5 <= v["req"] <= 49)
             # 需求指数：按职业的用法给每把蓝武打分（面板来自游戏里读到的提示文字；还没读到就没有）
             sv = gear.find_saved_variables(cfg)
-            b["need"] = bluemod.classify(bluemod.read_tips(sv), gdb) if sv else {}
+            tips = bluemod.read_tips(sv) if sv else {}
+            b["guide"], b["need"] = _blue_guide(cfg, tips, gdb)
         return b
     except Exception as e:
         print(f"蓝色武器分析跳过：{e}")
         return None
+
+
+def _blue_guide(cfg, tips, gdb):
+    """蓝武按职业 / 等级段 / 用法整理，能交易的和不能交易的放一起排（quant/blueguide.py）。"""
+    src, picks = blueguide.sources(cfg)
+    mid = str((cfg.get("market") or {}).get("id", ""))               # forever.normal.horde.us
+    other = "（联盟）" if ".horde." in mid else ("（部落）" if ".alliance." in mid else "")
+    wts = blueguide.weights(cfg)
+    # 需求指数：有按天赋的权重就按"它刚能用的那一级上排第几、副本里有没有更强的、几个职业想要"算；没有就用老的按秒伤比的算法
+    need = blueguide.demand(tips, gdb, src, picks, skip_side=other, wts=wts) if wts else bluemod.classify(tips, gdb)
+    return blueguide.build(tips, gdb, src, picks, skip_side=other, wts=wts), need
 
 
 def cmd_blue(cfg, db, a):
@@ -433,6 +445,10 @@ def cmd_blue(cfg, db, a):
         print(f"{it['name'][:11]:<12}{it['kind']:<6}{it['req']:>4}{gold(it['cur']):>10}{gold(it['low']):>10}{gold(it['typ']):>10}"
               f"{gold(it['high']):>10}{it['spd']:>6.1f}{it['qty']:>5}  {v:<10}{gold(net) if net > 0 else '-':>10}")
     print("\n价格和日销来自行情源的挂单快照，日销是估计值；买之前在拍卖行核对实时价格。")
+    if a.guide is not None:                      # --guide [职业]：按职业 / 等级段 / 用法看，能交易的和不能交易的放一起
+        sv = gear.find_saved_variables(cfg)
+        g = _blue_guide(cfg, bluemod.read_tips(sv) if sv else {}, bluemod.gear_db(cfg))[0]
+        print(blueguide.report(g, prices={it["item_id"]: it["cur"] for it in b["items"] if it["cur"] > 0}, only=a.guide or None))
 
 
 def cmd_tod(cfg, db, a):
@@ -517,7 +533,7 @@ def cmd_auto(cfg, db, a):
     seen = (gear.latest_scans(db, 1) or [{"scanned_at": 0}])[0]["scanned_at"]
     print(f"[{time.strftime('%H:%M:%S')}] 自动分析已启动，盯着 {path.name}。游戏里扫描并存盘后这里会自动跑。Ctrl+C 退出。", flush=True)
     mtime = path.stat().st_mtime
-    next_wave = 0
+    next_wave = next_news = 0
     try:
         while True:
             time.sleep(2)
@@ -528,6 +544,17 @@ def cmd_auto(cfg, db, a):
                     export_lua.patch_wave(wave.load())            # 游戏里「大宗套利」页读的就是这一段，下次重载界面生效
                 except Exception as e:
                     print(f"[{time.strftime('%H:%M:%S')}] 大宗货这一轮出错：{e}", flush=True)
+            if time.time() >= next_news:                      # 新闻 / 攻略：几小时读一次，有提到在盯的货的就报出来
+                next_news = time.time() + 1800                # 半小时看一眼该不该读；真正的间隔在 news.collect 里按源算
+                try:
+                    note, fresh = news.collect(config.load(), db)
+                    for e in fresh:
+                        if e["goods"]:
+                            print(f"[{time.strftime('%H:%M:%S')}] 新闻提到在盯的货 [{'、'.join(e['goods'])}]：{e['title']}  {e['url']}", flush=True)
+                    if fresh:
+                        print(f"[{time.strftime('%H:%M:%S')}] 新闻：{note}（python -m quant news 看全部）", flush=True)
+                except Exception as e:
+                    print(f"[{time.strftime('%H:%M:%S')}] 新闻这一轮出错：{e}", flush=True)
             for kind, note in inbox.process(db, cfg):          # 像素通道：游戏里不等重载直接送来的消息，按类型分给各自的处理函数
                 print(f"[{time.strftime('%H:%M:%S')}] 像素通道 {kind}：{note}", flush=True)
                 if kind == "WAVE":
@@ -585,6 +612,18 @@ def cmd_goods(cfg, db, a):
     print(goods.report(db, hours=a.hours, names={r["item_id"]: r["name"] for r in res.get("items", [])}))
 
 
+def cmd_tags(cfg, db, a):
+    """大宗货标注（来源 / 用途 / 等级段）+ 这段时间的价格和在售量走势。标注在 goods_tags.toml。"""
+    print(tags.report(db))
+
+
+def cmd_news(cfg, db, a):
+    """读一轮新闻 / 攻略源，列出最近和 Forever 有关的、提到在盯的大宗货的。"""
+    if not a.offline:
+        print(news.collect(cfg, db, force=a.force)[0])
+    print(news.report(db, days=a.days))
+
+
 def cmd_guard(cfg, db, a):
     inbox.process(db, cfg)
     print(guard.report(db, hours=a.hours))
@@ -594,7 +633,7 @@ def cmd_realized(cfg, db, a):
     path = gear.find_saved_variables(cfg)
     if path:
         ledger.import_saved(db, path.read_text(encoding="utf-8", errors="replace"))
-    print(real.report(db, cfg["gear_rule"]))
+    print(real.report(db, specrule.load(cfg, cfg["gear_rule"])))
 
 
 def cmd_show(cfg, db, a):
@@ -698,14 +737,16 @@ def main():
     p = sub.add_parser("writeoff"); p.add_argument("trade_id", type=int); p.add_argument("--recovered", type=int, default=0, help="卖店等回收的铜币")
     p = sub.add_parser("gear", help="分析游戏内 /fq scan 的绿装扫描")
     p.add_argument("--file", help="指定存盘文件（默认自动找）"); p.add_argument("--top", type=int, default=30)
-    p = sub.add_parser("blue", help="蓝色武器逐件的价格画像和进货线"); p.add_argument("--force", action="store_true", help="不用缓存，重新拉")
+    p = sub.add_parser("blue", help="蓝色武器逐件的价格画像和进货线"); p.add_argument("--force", action="store_true", help="不用缓存，重新拉"); p.add_argument("--guide", nargs="?", const="", help="按职业 / 等级段 / 用法列出最好的蓝武（可以跟一个职业名只看它）")
     p = sub.add_parser("ledger", help="游戏里的买卖流水（像素通道实时送来 + 存盘文件补齐）"); p.add_argument("--days", type=int, default=1, help="看最近几天（默认 1 = 今天）"); p.add_argument("--tail", type=int, default=15, help="列出最后几条")
     p = sub.add_parser("goods", help="大宗捡漏为什么没出手：原因汇总、最接近的几次、放宽规则会多几次"); p.add_argument("--hours", type=int, default=24)
     p = sub.add_parser("guard", help="我们挂着的货被人压价的记录：多频繁、多深、多少到了保护性收货线"); p.add_argument("--hours", type=int, default=24)
     p = sub.add_parser("tod", help="大宗货一天里各时段的价格规律"); p.add_argument("--force", action="store_true", help="不用缓存，重新拉")
     p = sub.add_parser("wave", help="大宗货价格波动模型：采一轮、建模、出建议")
     p.add_argument("--offline", action="store_true", help="不拉行情，只用已存的数据重算"); p.add_argument("--force", action="store_true", help="忽略最短拉取间隔")
-    for name in ("trades", "report", "review", "install", "watch", "auto", "marks", "realized"):
+    p = sub.add_parser("news", help="新闻 / 攻略订阅：读一轮，列出和 Forever 有关的、提到在盯的大宗货的")
+    p.add_argument("--days", type=int, default=7); p.add_argument("--offline", action="store_true", help="不联网，只看已存的"); p.add_argument("--force", action="store_true", help="忽略最短读取间隔")
+    for name in ("trades", "report", "review", "install", "watch", "auto", "marks", "realized", "tags"):
         sub.add_parser(name)
     a = ap.parse_args()
     cfg = config.load()

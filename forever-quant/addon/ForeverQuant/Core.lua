@@ -80,7 +80,8 @@ local function Verdict(op, raw)
     -- 多次流拍的货要罚（规则见 Trade.Flop）：本来该买的，先把目标卖价按档打折再判一遍，打完折还够买、还有 15% 利润才买；
     -- 罚到头的（系数 0）一律不买。你标过「要」的也受这条限制。
     if not raw and T and T.Flop and not op.ctlBuy and op.marked ~= "no" then
-        -- 只接卖出过的货：这件货（带后缀的全名）我们自己从没正常卖出过的，不自动买。你亲手标「要」的照买（新货靠这个进来）；/fq new on 可以整体放开。
+        -- 进过货却一件没卖出去的不再加仓：这件货（带后缀的全名）我们经手过（手里有、挂过）但从没正常卖出过的，不自动买。
+        -- 从没经手过的新货不拦（先买一件试，卖掉才接着买）。你亲手标「要」的照买；/fq new on 可以整体放开。
         if op.marked ~= "want" and (op.strategy == "GEAR" or op.strategy == "BLUE") and not T.Proven(op.name) then
             local v = Verdict(op, true)
             return v == "buy" and "new" or v
@@ -127,7 +128,7 @@ local function Verdict(op, raw)
     return "skip"
 end
 ForeverQuantVerdict = Verdict       -- 给测试用
-local VERDICT_TEXT = { new = "|cffaaaaaa没卖过|r", flop = "|cffff8040流拍多|r", full = "|cffaaaaaa囤够了|r", buy = "|cff40ff40买|r", hesitate = "|cffffd040犹豫|r", look = "|cff55ccff值得看|r", skip = "|cff808080-|r" }
+local VERDICT_TEXT = { new = "|cffaaaaaa待卖出|r", flop = "|cffff8040流拍多|r", full = "|cffaaaaaa囤够了|r", buy = "|cff40ff40买|r", hesitate = "|cffffd040犹豫|r", look = "|cff55ccff值得看|r", skip = "|cff808080-|r" }
 
 local function MarkKey(op) return op.item_id .. ":" .. (op.suffix_id or 0) end
 -- 标注存的是：「要」连同当时的差价倍数 { want = true, gap = 3.2 }；「不要」是 "no"。老版本存的 "want" 没有倍数，当作 0（任何差价都要）。
@@ -369,6 +370,8 @@ local VIEWS = {
             { "买价/成本", 266, 82, function(r)
                 if r.head then return "" end
                 if r.heldRow then return r.now > 0 and (Silver(r.now) .. " |cff808080成本|r") or "|cff808080?|r" end
+                if r.bop then return "|cffff8040不可交易|r" end
+                if r.guide and not r.market then return "|cff808080没行情|r" end
                 return r.now > 0 and (Silver(r.now) .. ((r.nowQty or 0) > 0 and (" |cff808080×" .. r.nowQty .. "|r") or "")) or "|cff808080没货|r" end },
             { "卖价", 352, 64, function(r)
                 if r.head then return "" end
@@ -385,7 +388,7 @@ local VIEWS = {
                 if r.head then return "" end
                 return r.need and Stars(r.need) or "|cff555555?|r" end },
             { "建议/状态", 584, 60, function(r) return r.head and "" or r.vtext end },
-            { "理由", 648, 228, function(r) return r.head and "" or (r.whyLine or "") end },
+            { "理由", 648, 228, function(r) return r.head and (r.headNote or "") or (r.whyLine or "") end },
         },
     },
     biz = {
@@ -398,7 +401,7 @@ local VIEWS = {
         },
     },
     tod = {                                        -- 大宗套利（页签的内部名字沿用 tod）
-        list = function() return todRows end,
+        list = function() return todRows end,      -- 后面换成 VIEWS.tod.Rows（这里还引用不到 VIEWS）
         cols = {},                                 -- 列在后面填（要用到 VIEWS.tod 里的函数，这里还引用不到）
     },
     fish = {
@@ -652,7 +655,7 @@ function VIEWS.tod.Tip(r)                          -- 鼠标停在一行上：�
     end
     GameTooltip:AddLine(r.bt_n > 0 and string.format("这件货过去一周按这套规则会买 %d 次，%d 次赚，平均 %+.0f%%（按最低价成交算，偏乐观）",
         r.bt_n, r.bt_win, r.bt_mean * 100) or "这件货过去一周没出过买入信号，没有回测可看", 0.7, 0.7, 0.7, true)
-    GameTooltip:AddLine("只是建议，不会自动买。打开拍卖行后点这一行就搜它。", 0.7, 0.7, 0.7, true)
+    GameTooltip:AddLine("上面几行是电脑端波动模型的看法，只供参考。点这一行展开各段，点某一段收货。", 0.7, 0.7, 0.7, true)
 end
 function VIEWS.tod.Live(r)                         -- 两小时内游戏里扫到的这件货的价；没有返回 nil
     local w = ForeverQuantDB and ForeverQuantDB.waveLast and ForeverQuantDB.waveLast[r.item_id]
@@ -715,24 +718,152 @@ function VIEWS.tod.Action(r)
     if r.net_amp >= 0.08 then return string.format("等 %d点前后（约 %s）再看", c.buy_hour, VIEWS.tod.Plain(c.buy_price)) end
     return "一天里高低差不够抽成，不做"
 end
+-- 这一页的行（玩家 2026-11-17 定的样子）：每种货一行——估计当下价值、现在的挂单分成几段各多少钱多少件；
+-- 点货名那一行展开，下面一段一行，写着"从最便宜的收到这一段为止"要多少件、多少钱、均价是估值的几成、按估值卖能赚多少；
+-- 点某一段那一行 = 收到这一段为止（先弹确认框）。电脑端模型的平时价、走势、钟点规律挪到鼠标提示里。
+-- 估值、分段、收货都在 Scan.lua 的 GOODS 段（G.Value / G.Segments / G.Take）。
+function VIEWS.tod.Rows()
+    local G, DB = ForeverQuantGoods, ForeverQuantDB
+    local T = VIEWS.tod
+    local at = (DB and DB.waveAt or 0) .. "|" .. (T.ver or 0)
+    if T.cache and T.cacheAt == at then return T.cache end
+    T.open, T.keep = T.open or {}, T.keep or {}
+    local model, items = {}, {}
+    for _, r in ipairs(todRows) do model[r.item_id] = r end
+    local seen = {}
+    local function add(id)
+        if seen[id] then return end
+        seen[id] = true
+        local w = DB and DB.waveLast and DB.waveLast[id]
+        local m = model[id]
+        if not (w and time() - (w.t or 0) < 7200) and not m then return end
+        local live = w and time() - (w.t or 0) < 7200 and w or nil
+        local r = T.keep[id] or { item_id = id }
+        T.keep[id] = r
+        r.m, r.w, r.name = m, live, (m and m.name) or ("物品" .. id)
+        r.value, r.valueSrc = nil, nil
+        r.falling = nil
+        if G then r.value, r.valueSrc, r.falling = G.Value(id) end
+        r.segs = (G and live and live.tiers) and G.Segments(live.tiers) or {}
+        r.low = r.segs[1] and r.segs[1].lo or (live and live.min) or (m and m.price) or 0
+        r.ratio = (r.value and r.value > 0 and r.low > 0) and r.low / r.value or 9
+        if r.falling and r.ratio < 9 then r.ratio = r.ratio + 2 end       -- 在跌的货再便宜也排到后面：那不是机会
+        items[#items + 1] = r
+    end
+    for id in pairs(DB and DB.waveLast or {}) do add(id) end           -- 扫到的每一种都列出来，都能点
+    for _, r in ipairs(todRows) do add(r.item_id) end
+    table.sort(items, function(a, b)                 -- 现价比估值便宜得多的排前面；估不出价值的排最后
+        if a.ratio ~= b.ratio then return a.ratio < b.ratio end
+        return a.item_id < b.item_id
+    end)
+    local out = {}
+    for _, r in ipairs(items) do
+        out[#out + 1] = r
+        if T.open[r.item_id] then
+            r.sub = r.sub or {}
+            for k, sg in ipairs(r.segs) do
+                local sr = r.sub[k] or { seg = k, parent = r }
+                r.sub[k] = sr
+                sr.sg = sg
+                out[#out + 1] = sr
+            end
+        end
+    end
+    T.cache, T.cacheAt = out, at
+    return out
+end
+VIEWS.tod.list = function() return VIEWS.tod.Rows() end
+function VIEWS.tod.SegText(r)                       -- 一行里把各段写出来：比估值便宜两成以上的绿色，不超过估值的白色，更贵的灰色
+    if VIEWS.tod.loading == r.item_id then return "|cffffd040正在查这件货现在的挂单……|r" end
+    if #r.segs == 0 then                             -- 现价在估值附近或更高的，整轮扫描时不逐个看明细；点一下单独查
+        return r.w and ("最低 " .. VIEWS.tod.Plain(r.w.min) .. (r.w.qty and (" |cff909090共 " .. r.w.qty .. " 件|r") or "") .. " |cff808080· 点一下查各段|r")
+            or "|cff808080还没扫到，点一下单独查|r"
+    end
+    local parts = {}
+    for k, sg in ipairs(r.segs) do
+        if k > 5 then break end
+        local col = (r.value and sg.lo <= r.value * 0.8 and "|cff40ff40") or (r.value and sg.lo <= r.value and "|cffffffff") or "|cff909090"
+        parts[k] = col .. VIEWS.tod.Plain(sg.lo) .. "|r|cff909090×" .. sg.qty .. "|r" .. (sg.own > 0 and "|cffff8040我|r" or "")
+    end
+    return table.concat(parts, "  ")
+end
+function VIEWS.tod.SegLine(sr)                      -- 展开后一段一行："收到这一段为止"的账
+    local r, sg = sr.parent, sr.sg
+    local avg = sg.cumCost / sg.cumQty
+    local sell = (r.value and sg.next) and math.min(r.value, sg.next - 1) or r.value or (sg.next and sg.next - 1)
+    local txt = string.format("收到这段为止：%d 件 共 %s，均价 %s", sg.cumQty, Money(sg.cumCost), VIEWS.tod.Plain(avg))
+    if r.value then txt = txt .. string.format("（估值的 %.0f%%）", avg / r.value * 100) end
+    if sell then
+        local net = math.floor(sell * (1 - (data.ah_cut or 0.05))) / avg - 1
+        txt = txt .. string.format(" · 挂 %s 净赚 %s%+.0f%%|r", VIEWS.tod.Plain(sell), net >= 0.3 and "|cff40ff40" or (net > 0 and "|cffffffff" or "|cffff6060"), net * 100)
+    end
+    return txt
+end
+function VIEWS.tod.Hint(r)                          -- 货名那一行最右边：一句话
+    local sg = r.segs[1]
+    local s = VIEWS.tod.open[r.item_id] and "|cffffd040▼|r " or "|cff808080▶|r "
+    if not r.value then return s .. "|cff808080扫的次数还不够，估不出价值|r" end
+    if (r.low or 0) <= 0 then return s end
+    if r.falling then return s .. "|cffff6060价格在跌，便宜是因为在跌|r · 不建议收" end
+    local d = 1 - r.low / r.value
+    if d >= 0.2 and sg then return s .. string.format("|cff40ff40最低段比估值低 %.0f%%|r，%d 件 %s", d * 100, sg.qty, Money(sg.cost)) end
+    if d >= 0.2 then return s .. string.format("|cff40ff40现价比估值低 %.0f%%|r", d * 100) end
+    if d > -0.05 then return s .. "|cffaaaaaa在估值附近|r" end
+    return s .. string.format("|cff909090现在比估值高 %.0f%%|r", -d * 100)
+end
 VIEWS.tod.cols = {
-    { "大宗货", 12, 150, function(r) return ItemLink(r.item_id) or r.name end },
-    { "分析时价", 166, 66, function(r) return Money(r.price) end },
-    { "刚扫到 ×最低档", 236, 100, function(r)
-        local w = VIEWS.tod.Live(r)
-        if not w then return "|cff808080-|r" end
-        return Money(w.min) .. (w.q0 and (" |cff808080×" .. w.q0 .. "|r") or "") end },
-    { "平时", 340, 62, function(r) return Money(r.level) end },
-    { "偏离", 406, 40, function(r)
-        local z = VIEWS.tod.Calc(r).z
-        return ((z <= -1 and "|cff40ff40") or (z >= 1 and "|cffff8040") or "|cffaaaaaa") .. string.format("%+.1f|r", z) end },
-    { "三天走势", 450, 56, function(r)
-        local t = r.trend * 100
-        return ((t <= -10 and "|cffff4040") or (t >= 10 and "|cff40ff40") or "|cffaaaaaa") .. string.format("%+.0f%%|r", t) end },
-    { "低谷→高峰", 510, 76, function(r) return string.format("%d点→%d点", r.low_hour, r.high_hour) end },
-    { "建议", 590, 40, function(r) return VIEWS.tod.Verdict(r) end },
-    { "可做的操作", 634, 240, function(r) return VIEWS.tod.Action(r) end },
+    { "大宗货（点开看各段）", 12, 170, function(r)
+        if r.seg then return string.format("      |cff55ccff第 %d 段|r  %s%s ×%d", r.seg, VIEWS.tod.Plain(r.sg.lo),
+            r.sg.hi > r.sg.lo and ("~" .. VIEWS.tod.Plain(r.sg.hi)) or "", r.sg.qty) end
+        return ItemLink(r.item_id) or r.name end },
+    { "估计当下价值", 186, 84, function(r)
+        if r.seg then return "" end
+        return r.value and (Money(r.value) .. (r.falling and " |cffff6060↓|r" or "")) or "|cff808080-|r" end },
+    { "现在的挂单段（价×件数）", 274, 330, function(r)
+        if r.seg then return VIEWS.tod.SegLine(r) end
+        return VIEWS.tod.SegText(r) end },
+    { "", 610, 264, function(r)
+        if r.seg then return r.sg.own > 0 and "|cffff8040这段里有我们自己的|r" or "|cffffd040点这一行收|r" end
+        return VIEWS.tod.Hint(r) end },
 }
+-- 点一行：货名那一行 = 展开 / 收起；某一段那一行 = 弹确认框，确认后收到这一段为止
+function ForeverQuantTodClick(op)
+    local T = VIEWS.tod
+    if op.seg then
+        local r, sg = op.parent, op.sg
+        if not StaticPopupDialogs.FOREVERQUANT_TAKE then
+            StaticPopupDialogs.FOREVERQUANT_TAKE = { text = "%s", button1 = "收", button2 = "不收", timeout = 0, whileDead = true, hideOnEscape = true,
+                OnAccept = function(_, d)
+                    local ok, why = ForeverQuantGoods.Take(d.id, d.k)
+                    if not ok then print("|cff55ccffFQ|r 没收成：" .. tostring(why)) end
+                end }
+        end
+        local dlg = StaticPopup_Show("FOREVERQUANT_TAKE", string.format("收 %s：从最便宜的到第 %d 段，一共 %d 件，%s？",
+            ItemLink(r.item_id) or r.name, op.seg, sg.cumQty, Money(sg.cumCost))
+            .. (r.falling and "\n\n|cffff6060这件货的价格在跌：之前一小时就已经低于平时价，现在的便宜多半会继续便宜下去。|r" or ""))
+        if dlg then dlg.data = { id = r.item_id, k = op.seg } end
+        return true
+    end
+    if op.segs then                                   -- 货名那一行：已经展开的收起；没展开的先单独查一遍这件货现在的挂单，再展开
+        local id = op.item_id
+        local function redraw() T.ver = (T.ver or 0) + 1; if frame.Relayout then frame.Relayout() end end
+        if T.open[id] then T.open[id] = nil; redraw() return true end
+        local G = ForeverQuantGoods
+        local ok, why = false, "大宗模块没加载"
+        if G then
+            ok, why = G.Refresh(id, function(tiers, err)
+                T.loading = nil
+                if tiers then T.open[id] = true else print("|cff55ccffFQ|r 没查到 " .. (ItemLink(id) or op.name or id) .. " 的挂单：" .. tostring(err)) end
+                redraw()
+            end)
+        end
+        if ok then T.loading = id
+        elseif #op.segs > 0 then T.open[id] = true                   -- 查不了（拍卖行没开）：先按上次扫到的展开
+        else print("|cff55ccffFQ|r " .. tostring(why) .. "，再点这一行查它的挂单。") end
+        redraw()
+        return true
+    end
+end
 -- 「扫描存盘」：点一下扫一遍拍卖行的大宗货。扫完这一页当场按新价重算（VIEWS.tod.Calc），
 -- 同时这一轮行情通过像素通道（Scan.lua 的 WIRE 段）直接送到电脑上入库，所以不用再重载界面存盘。
 function VIEWS.tod.Step()
@@ -773,18 +904,18 @@ VIEWS.tod.btn:SetScript("OnEnter", function(self)
 end)
 VIEWS.tod.btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 function VIEWS.tod.Texts()
-    local w = data.wave
-    if not w or #todRows == 0 then
-        return "还没有大宗货的分析：电脑端每半小时算一次（agent 开着就行），算完重载一次界面就能看到。",
-            "只给建议，不自动买卖。"
+    local rows, n, low = VIEWS.tod.Rows(), 0, 0
+    for _, r in ipairs(rows) do
+        if r.segs then
+            n = n + 1
+            if r.value and (r.low or 0) > 0 and r.low <= r.value * 0.8 then low = low + 1 end
+        end
     end
-    local n = { buy = 0, sell = 0, fall = 0, wait = 0, old = 0 }
-    for _, r in ipairs(todRows) do local st = VIEWS.tod.State(r); n[st] = n[st] + 1 end
+    if n == 0 then return "还没有大宗货的行情：打开拍卖行点「扫描存盘」扫一遍。", "点货名展开各段，点某一段收到那一段为止。" end
     local scanAt = ForeverQuantDB and ForeverQuantDB.waveAt
-    return string.format("%d 种 · 平时价和走势是电脑端 %s算的 · 可买 %d · 卖点 %d · 在跌别接 %d · 现价 %s，建议已按它重算",
-            #todRows, Age(w.at), n.buy, n.sell, n.fall, scanAt and (Age(scanAt) .. "扫的") or "还没扫过")
+    return string.format("%d 种 · 挂单是 %s · 现价比估值便宜两成以上的 %d 种（排在前面）", n, scanAt and (Age(scanAt) .. "扫的") or "还没扫过", low)
             .. ((ForeverQuantGoods and ForeverQuantDB) and (" · " .. ForeverQuantGoods.Summary()) or ""),
-        "偏离 = 比这个钟点的正常价偏了几个标准差。只在「偏低、没在跌、现价仍够赚」时提示买。历史才一周，样本少。点一行去拍卖行搜。"
+        "估值 = 最近一天扫到的最低价的中位数。段：价差 5% 以内并成一段，绿色 = 比估值便宜两成以上。点货名 = 单独查它现在的挂单并展开；点某一段 = 从最便宜的收到那一段（会先问你）。整轮扫描只逐个看比估值便宜的。"
 end
 -- 蓝色武器页：一键把所有蓝色武器现在的最低价拉回来（一次浏览查询，一两秒）
 VIEWS.blue.btn = MakeButton("刷新现价", 720, 100, function()
@@ -808,6 +939,7 @@ local function Go(m) mode, offset = m, 0; lastMode[SCENE[m]] = m; Refresh() end
 ForeverQuantDebugGo = Go          -- 给测试用：逐个页签刷一遍，确认打开不报错
 ForeverQuantDebugRefreshFn = function() return Refresh end       -- 给测试用：数主刷新函数引用了多少外部变量（Lua 5.1 上限 60）
 ForeverQuantDebugCalc = function(r) return VIEWS.tod.Calc(r) end
+ForeverQuantDebugTod = VIEWS.tod
 ForeverQuantDebugCols = function(view) return VIEWS[view] and VIEWS[view].cols end
 local sceneFish = MakeTab("蹲点钓鱼", 10, 110, function() Go(lastMode.fish) end, ROW1, true)
 local sceneDe = MakeTab("分解套利", 124, 110, function() Go(lastMode.de) end, ROW1, true)
@@ -1118,6 +1250,8 @@ local function LiveCompute(list)
                                     note = string.format("好词缀（攻强/法伤/治疗）：%s，数值系数 %.2f（按物品等级和后缀属性个数估），加 %s 分\n",
                                         tier >= 1 and "主属性级别的需求" or "只是副属性级别的需求", mag, tostring(tierBonus)) .. note
                                 end
+                                local boost = (RULE.boost and RULE.boost[r.label]) or 0
+                                if boost ~= 0 then note = string.format("玩家点名的词缀（%s），加 %s 分\n", r.label, tostring(boost)) .. note end
                                 if star then note = "★ 重点：好词缀叠加主属性\n" .. note end
                                 local score
                                 if role then
@@ -1126,7 +1260,7 @@ local function LiveCompute(list)
                                     score = (ok and 50 or 20) + math.min(profit, 10000) / 10000 * 50
                                 end
                                 score = math.floor((score + (scarce and (RULE.scarcity_bonus or 10) or 0)
-                                    + tierBonus
+                                    + tierBonus + boost
                                     + (need and (RULE.need_bonus or 5) or 0)
                                     + (multi or 0)
                                     + (star and (RULE.highlight_bonus or 15) or 0)) * 10 + 0.5) / 10
@@ -1375,7 +1509,7 @@ end)
 btnAuto:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     GameTooltip:AddLine("自动扫货", 0.33, 0.8, 1)
-    GameTooltip:AddLine(string.format("打开后，拍卖行开着时每一轮忙完 %d 秒后开始下一轮。大多数轮次是「快扫」：只查以前到过二星、三星的那几十件；每 1 分钟做一次全量。按钮上会写当前在做什么。", AUTO_INTERVAL), 1, 1, 1, true)
+    GameTooltip:AddLine(string.format("打开后，拍卖行开着时每一轮忙完 %d 秒后开始下一轮。大多数轮次是「快扫」：只查偏好池里那一百件以内——最好卖的绿装（我们卖出过、少流拍的优先，按新规则到过二星以上才算）和最好卖的蓝装（最多 40 把）；每 1 分钟做一次全量。按钮上会写当前在做什么。", AUTO_INTERVAL), 1, 1, 1, true)
     GameTooltip:AddLine("出现新的错标单时会响一声并在聊天栏提示，新的那几条前面有「新」标记。", 1, 1, 1, true)
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("只更新「绿装捡漏」这一张表。其他表用右上角的「扫描整个拍卖行」。", 0.7, 0.7, 0.7, true)
@@ -1591,7 +1725,7 @@ end
 VIEWS.blue.Build = function()
     local B, P, T = data.blue, ForeverQuantPool, ForeverQuantTrade
     local ORDER = { buy = 1, look = 2, check = 3, full = 4, flop = 4, new = 4, wait = 5, off = 6, none = 7 }
-    local TEXT = { new = "|cffaaaaaa没卖过|r", flop = "|cffff8040流拍多|r", buy = "|cff40ff40买|r", look = "|cff55ccff值得看|r", check = "|cffffd040待细查|r", full = "|cffaaaaaa囤够了|r",
+    local TEXT = { new = "|cffaaaaaa待卖出|r", flop = "|cffff8040流拍多|r", buy = "|cff40ff40买|r", look = "|cff55ccff值得看|r", check = "|cffffd040待细查|r", full = "|cffaaaaaa囤够了|r",
                    wait = "|cff808080等|r", off = "|cff555555不盯|r", none = "|cff555555没货|r" }
     local out, nBuy = {}, 0
     local scanned = next(livePrices) ~= nil
@@ -1644,14 +1778,24 @@ VIEWS.blue.Build = function()
     local Lg = ForeverQuantLedger
     if Lg and Lg.Build then
         Lg.Build()
+        -- 账上"买了没挂"的只认真在手里的（背包里的 + 待上架名单上的），和经营总览同一个口径：
+        -- 账本配错时会留下早就不在手里的货（仇杀卖光后这里还显示"待挂 3 把、成本 6 金"）。
+        local inHand = Lg.BagNames()
+        for _, h in ipairs(ForeverQuantDB.holdings or {}) do if h.name then inHand[h.name] = (inHand[h.name] or 0) + 1 end end
         for _, lr in ipairs(Lg.rows or {}) do
             if lr.name and Lg.IsBlue(lr.name) and (lr.status == "open" or lr.status == "held") then
-                local e = byName[lr.name] or { listed = {}, pend = 0, cost = 0, n = 0, costN = 0 }
-                byName[lr.name] = e
-                local q = lr.qty or 1
-                if lr.status == "open" then e.listed[#e.listed + 1] = lr.price or 0 else e.pend = e.pend + q end
-                e.n = e.n + q
-                if lr.cost then e.cost, e.costN = e.cost + lr.cost, e.costN + q end
+                local q, full = lr.qty or 1, lr.qty or 1
+                if lr.status == "held" then
+                    q = math.min(q, inHand[lr.name] or 0)
+                    inHand[lr.name] = (inHand[lr.name] or 0) - q
+                end
+                if q > 0 then
+                    local e = byName[lr.name] or { listed = {}, pend = 0, cost = 0, n = 0, costN = 0 }
+                    byName[lr.name] = e
+                    if lr.status == "open" then e.listed[#e.listed + 1] = lr.price or 0 else e.pend = e.pend + q end
+                    e.n = e.n + q
+                    if lr.cost then e.cost, e.costN = e.cost + math.floor(lr.cost * q / full), e.costN + q end
+                end
             end
         end
     end
@@ -1687,8 +1831,54 @@ VIEWS.blue.Build = function()
     for _, r in ipairs(heldRows) do list[#list + 1] = r end
     list[#list + 1] = { head = string.format("|cff40ff40▼ 扫到的低价货|r  %d 条%s", #deals, #deals == 0 and "（现在没有；开着「蓝装扫货」会一直盯）" or "") }
     for _, r in ipairs(deals) do list[#list + 1] = r end
-    list[#list + 1] = { head = string.format("|cffaaaaaa▼ 其余|r  %d 把（没到买入线、囤够了、不盯的、没货的）", #rest) }
-    for _, r in ipairs(rest) do list[#list + 1] = r end
+    -- 第三段：架上能买的全部蓝武（一张平铺的表，和下面按职业的那张并存；玩家 2026-11-17 要的）。标题点一下收起 / 展开，默认展开。
+    -- 现在没货的另收一行，默认收起。
+    ForeverQuantDB.blueOpen = ForeverQuantDB.blueOpen or {}
+    local shelf, gone = {}, {}
+    for _, r in ipairs(rest) do
+        if (r.now or 0) > 0 then shelf[#shelf + 1] = r else gone[#gone + 1] = r end
+    end
+    local hideShelf, showGone = ForeverQuantDB.blueOpen.shelfHide, ForeverQuantDB.blueOpen.gone
+    list[#list + 1] = { head = string.format("%s |cffaaaaaa架上能买的|r  %d 把", hideShelf and "|cff808080▶|r" or "|cffffd040▼|r", #shelf), toggle = "shelfHide",
+                        headNote = "|cffaaaaaa现在拍卖行有货、还没到买入线的（等 / 囤够了 / 不盯）。点标题收起|r" }
+    if not hideShelf then for _, r in ipairs(shelf) do list[#list + 1] = r end end
+    list[#list + 1] = { head = string.format("%s |cff808080现在没货的|r  %d 把", showGone and "|cffffd040▼|r" or "|cff808080▶|r", #gone), toggle = "gone" }
+    if showGone then for _, r in ipairs(gone) do list[#list + 1] = r end end
+    -- 第四段：按职业看。每个职业一行标题（点一下展开 / 收起），下面按等级段、用法列出最好的几把蓝武；
+    -- 能交易的（带现价，能点「买」）和不能交易的（副本 / 任务 / 商人，写着来源）按同一个分数排在一起，看得出拍卖行那把值不值。
+    local byId = {}
+    for _, r in ipairs(out) do byId[r.item_id] = r end
+    local open = ForeverQuantDB.blueOpen
+    if B and B.guide then
+        list[#list + 1] = { head = "|cffaaaaaa▼ 按职业看|r（点职业名展开）", headNote = "|cffaaaaaa各等级段、各种用法最好的几把；「不可交易」的是副本 / 任务 / 商人给的，和拍卖行的放一起比。开头的数字是分数|r" }
+        data.blueGuideCache = data.blueGuideCache or {}
+        for _, c in ipairs(B.guide) do
+            list[#list + 1] = { head = string.format("  %s |cffffd040%s|r", open[c.cls] and "|cffffd040▼|r" or "|cff808080▶|r", c.cls), toggle = c.cls }
+            if open[c.cls] then
+                for _, b in ipairs(c.bands) do
+                    for _, ro in ipairs(b.roles) do
+                        list[#list + 1] = { head = string.format("    |cff55ccff%s|r %s", b.band, ro.role),
+                                            headNote = string.format("|cff808080需要等级 %d-%d 的 · 按%s从高到低|r", b.lo, b.hi, ro.unit) }
+                        for _, it in ipairs(ro.items) do
+                            -- 行对象跨刷新沿用同一个：「买」按钮靠"是不是同一行"防重复下单
+                            local ck = c.cls .. "|" .. b.band .. "|" .. ro.role .. "|" .. it.id
+                            local m, g = byId[it.id], data.blueGuideCache[ck] or {}
+                            data.blueGuideCache[ck] = g
+                            g.guide, g.bop, g.item_id, g.name, g.now, g.nowQty, g.vtext, g.market = true, it.bop, it.id, it.name, 0, nil, "", nil
+                            if m and not it.bop then                       -- 拍卖行有行情的：价格、建议、「买」按钮都沿用那一行的
+                                for k, v in pairs(m) do g[k] = v end
+                                g.guide, g.market = true, true
+                            end
+                            g.whyLine = string.format("|cffffffff%s|r %s", tostring(it.score), it.txt)
+                                .. (it.src ~= "" and (" · " .. it.src) or (it.bop and " · 来源没记录" or ""))
+                                .. (it.pick ~= "" and (" · |cff40ff40" .. it.pick .. "|r") or "")
+                            list[#list + 1] = g
+                        end
+                    end
+                end
+            end
+        end
+    end
     data.blueList = list
     local sp, BG = P.BlueSpent(), P.Budget()
     return list, (B and string.format("蓝装捡漏（实验区，和绿装分开扫、分开买、分开挂）· 盯 %d 把 · 现价%s · 预算 %s，已压 %s（A %s / B %s / C %s）",
@@ -1798,7 +1988,7 @@ function Refresh()
         btnLive:Hide()
         local P = ForeverQuantPool
         local quick = (P and P.doneAt) and string.format(" · 快扫 %d 秒前（%s %d 件%s，细查 %d，用时 %d 秒%s）", GetTime() - P.doneAt, P.how or "", P.n,
-            (P.how == "偏好批量" and ("、有货 " .. (P.favSeen or 0) .. ((P.over or 0) > 0 and ("、偏好位外 " .. P.over) or "")) or "")
+            ((P.nBlue or 0) > 0 and string.format("，其中蓝装 %d", P.nBlue) or "") .. (P.how == "偏好批量" and ("、有货 " .. (P.favSeen or 0) .. ((P.over or 0) > 0 and ("、偏好位外 " .. P.over) or "")) or "")
                 .. (P.blueN and string.format("；另扫蓝武 %d 把", P.blueN) or ""), P.detail or 0, P.took or 0,
             (P.timeouts or 0) > 0 and ("，" .. P.timeouts .. " 件没回应") or "") or ""
         sub:SetText(string.format("全量%s%s · %s %d 条 · 鼠标放到行上看依据",
@@ -1922,7 +2112,15 @@ for i = 1, 40 do                     -- 行按最多 40 行建好，实际显示
         if not op or not op.item_id or op.item_id == 0 then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetHyperlink(string.format("item:%d:0:0:0:0:0:%d", op.item_id, op.suffix_id or 0))
-        if mode == "tod" and op.verdict then VIEWS.tod.Tip(op) end
+        if mode == "tod" and op.segs then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine(op.value and ("估计当下价值 " .. VIEWS.tod.Plain(op.value) .. "：" .. op.valueSrc) or "估不出价值：这件货扫到的次数还不够", 1, 0.82, 0, true)
+            for k, sg in ipairs(op.segs) do
+                GameTooltip:AddLine(string.format("第 %d 段 %s%s ×%d，收到这段为止 %d 件 %s", k, VIEWS.tod.Plain(sg.lo), sg.hi > sg.lo and ("~" .. VIEWS.tod.Plain(sg.hi)) or "",
+                    sg.qty, sg.cumQty, VIEWS.tod.Plain(sg.cumCost)), 0.4, 1, 0.4, true)
+            end
+            if op.m then VIEWS.tod.Tip(op.m) end
+        end
         if mode == "blue" and op.why then            -- 需求指数的完整理由
             GameTooltip:AddLine(" ")
             GameTooltip:AddLine("需求指数 " .. Stars(op.need or 0) .. "  " .. (op.who or ""), 0.33, 0.8, 1)
@@ -1977,6 +2175,12 @@ for i = 1, 40 do                     -- 行按最多 40 行建好，实际显示
     r:SetScript("OnLeave", function() GameTooltip:Hide() end)
     r:SetScript("OnClick", function(self)
         local op = self.op
+        if op and (op.seg or op.segs) and mode == "tod" then ForeverQuantTodClick(op) return end
+        if op and op.toggle and ForeverQuantDB.blueOpen then                 -- 「蓝装捡漏」页的职业标题：展开 / 收起
+            ForeverQuantDB.blueOpen[op.toggle] = not ForeverQuantDB.blueOpen[op.toggle] or nil
+            if frame.Relayout then frame.Relayout() end
+            return
+        end
         if not op or not op.item_id or op.item_id == 0 then return end      -- 说明行、缺物品编号的账本行不能搜
         -- 拍卖行搜索只认不带后缀的基础名
         local base = ItemInfo(op.item_id) or (op.name ~= "" and op.name)
@@ -2227,9 +2431,11 @@ ev:SetScript("OnEvent", function(_, event)
             if time() - (v.t or 0) > keepDays * 86400 then ForeverQuantDB.known[k] = nil end
         end
         ForeverQuantDB.known = ForeverQuantDB.known or {}
+        local reset = ForeverQuantPool.RuleReset()                  -- 打分规则换过了：按旧规则记的"到过几星"作废
+        if reset > 0 then print(string.format("|cff55ccffFQ|r 打分规则更新了：%d 件货「以前到过二星、三星」的旧记录已清掉，按新规则重新扫到、重新达标的才回到快扫名单。", reset)) end
         for _, line in ipairs(ForeverQuantDB.liveLog or {}) do      -- 以前扫到过的候选也算（你这次手动买的那些就在里面）
             local t, id, suffix, buy, target, stars, name = string.match(line, "^(%d+)|(%d+)|(%-?%d+)|(%d+)|(%d+)|(%d+)|(.+)$")
-            if name and tonumber(target) > 0 then
+            if name and tonumber(target) > 0 and tonumber(t) >= (ForeverQuantDB.ruleAt or 0) then      -- 换规则之前记的星级不算
                 local k = id .. ":" .. name
                 local old = ForeverQuantDB.known[k]
                 if (not old or (old.t or 0) < tonumber(t)) and time() - tonumber(t) <= 3 * 86400 then
@@ -2423,6 +2629,7 @@ ForeverQuantTrade = Trade
 -- 绿色通道 = 键在 DE_KEYS 里的序号 x 30，所以买入键和上架键也从 DE_KEYS 里挑空闲的。
 local buySignal = {}
 function buySignal:Hide() if not auto then signal:Hide() end end
+function buySignal:On() return not auto and signal:IsShown() end
 function buySignal:ShowKey(idx)
     if auto or not idx then return end                 -- 正在自动分解时不抢信号
     signalTex:SetColorTexture(0, idx * 30 / 255, 1, 1)
@@ -2707,40 +2914,49 @@ function Pool.BudgetOk(tier, price)
     return true
 end
 local BLUE_FRAC = 0.6                                                -- 蓝武：现价不超过"其它挂单中位价"的几成才提醒
-local POOL_MIN_TARGET, POOL_MAX = 3000, 100                          -- 能卖的价低于这个数的不进池（赚头太薄）；池子最多几件（不超过偏好位，一次批量查完）
+local POOL_MIN_TARGET, POOL_MAX = 3000, 100                          -- 能卖的价低于这个数的不进池（赚头太薄）；池子最多几件（不超过偏好位，一次批量查完）；绿装蓝装合在一起算
 function Pool.Busy() return Pool.cur ~= nil or Pool.fav ~= nil or Pool.bq ~= nil or #Pool.queue > 0 end
--- 卖出过几次（按名字）：每分钟最多重算一次
-function Pool.SoldCount()
-    if Pool.soldAt and GetTime() - Pool.soldAt < 60 then return Pool.sold end
-    local c, Lg = {}, ForeverQuantLedger
-    if Lg and Lg.Build then
-        Lg.Build()
-        for _, r in ipairs(Lg.rows or {}) do
-            if r.status == "sold" and r.name then c[r.name] = (c[r.name] or 0) + 1 end
-        end
+-- 打分规则换了（电脑端导出的规则版本号变了）：存盘里"以前到过几星"是按旧规则打的，不能再拿来决定进不进池、更不能拿来当买入的星级。
+-- 做法：星级归到一星、"已验证"去掉，货本身留着（物品等级、你标的「要」都还在）；它下次被按新规则扫到并达标，自然回到池里。
+-- 返回清掉了几件二星以上的。
+function Pool.RuleReset()
+    local db, ver = ForeverQuantDB, tostring(RULE and RULE.ver or "0")
+    if db.ruleVer == ver then return 0 end
+    local n = 0
+    for _, v in pairs(db.known or {}) do
+        if (v.best or v.stars or 1) >= 2 then n = n + 1 end
+        v.best, v.stars, v.verified = nil, 1, false
     end
-    Pool.sold, Pool.soldAt = c, GetTime()
-    return c
+    db.ruleVer, db.ruleAt = ver, time()
+    return n
 end
--- 返回这一轮要查的名单。池子有上限，所以排序就是去留：
---   你标「要」的最先；其余按 差价绝对值（目标价 - 买价）× 卖出加成 排，卖过 1/2/3 次以上分别算 2/3/4 倍。
---   这样卖过的优先，但没卖过的大差价货不会被卖过一次的小货挤出去。
+-- 返回这一轮要查的名单。池子有上限（偏好位，最多 100），所以排序就是去留。玩家 2026-11-17 定的：放最好卖的，蓝装也放进来。
+--   好卖 = 我们自己卖出过的次数 × 卖出率（卖出 ÷ (卖出 + 最近一周流拍)，各加 1 垫底，免得卖过一次就算百分之百）。
+--   绿装：你标「要」的、我们正挂着的最先（后者是为了看得见被压价）；其余按好卖程度排，一样好卖的看差价。
+--         没卖出过的排在所有卖出过的后面，它们之间按差价排——位子有空才轮得到。
+--   蓝装：要盯的那些（电脑端给了买入线的）按好卖程度排，一样的看档位（A > B > C），再看行情站的日销。
+--   位子怎么分：蓝装最多占 Pool.BLUE_SLOTS 个；哪边不够用，空出来的给另一边。
+Pool.BLUE_SLOTS = 40
+function Pool.Sell(name)                 -- 好卖程度，和 (卖出过几次, 最近一周流拍几次)
+    local st = Trade.Stock()[name]
+    local ever, exp = st and st.ever or 0, st and st.exp or 0
+    return ever * (ever + 1) / (ever + exp + 2), ever, exp
+end
 function Pool.Build()
-    local sold = Pool.SoldCount()
-    local list, marks = {}, ForeverQuantDB.marks or {}
+    local list, blues, marks = {}, {}, ForeverQuantDB.marks or {}
     for _, kn in pairs(ForeverQuantDB.known or {}) do
         if kn.id and kn.name then
             local mark = MarkOf(marks[kn.id .. ":" .. (kn.suffix or 0)])
             local best = (mark == "want") and 4 or (kn.best or kn.stars or 1)
-            if mark ~= "no" and best >= POOL_MIN_STARS and (kn.suffix or 0) ~= 0
-                and (mark == "want" or (kn.target or 0) >= POOL_MIN_TARGET) then
+            local mine = Trade.Stock()[kn.name]
+            local held = mine and (mine.open or 0) > 0                 -- 我们正挂着的货不看星级也盯着（保护性收货要看得见它被压价）
+            if mark ~= "no" and (best >= POOL_MIN_STARS or held) and (kn.suffix or 0) ~= 0
+                and (mark == "want" or held or (kn.target or 0) >= POOL_MIN_TARGET) then
                 local ilvl = kn.ilvl or select(4, ItemInfo(kn.id))
                 if ilvl then
-                    local mine = Trade.Stock()[kn.name]
-                    list[#list + 1] = { kn = kn, best = best, ilvl = ilvl, want = (mark == "want") and 1 or 0,
-                                        mine = (mine and (mine.open or 0) > 0) and 1 or 0,      -- 我们正挂着的货优先盯：被人压价了才看得见（保护性收货靠它）
-                                        sold = sold[kn.name] or 0, margin = (kn.target or 0) - (kn.buy or 0) }
-                    list[#list].score = list[#list].margin * (1 + math.min(list[#list].sold, 3))
+                    local sell, ever = Pool.Sell(kn.name)
+                    list[#list + 1] = { kn = kn, best = best, ilvl = ilvl, want = (mark == "want") and 1 or 0, mine = held and 1 or 0,
+                                        sold = ever, sell = sell, margin = (kn.target or 0) - (kn.buy or 0) }
                 end
             end
         end
@@ -2748,11 +2964,34 @@ function Pool.Build()
     table.sort(list, function(a, b)
         if a.want ~= b.want then return a.want > b.want end
         if a.mine ~= b.mine then return a.mine > b.mine end
-        if a.score ~= b.score then return a.score > b.score end
+        if a.sell ~= b.sell then return a.sell > b.sell end
+        if a.margin ~= b.margin then return a.margin > b.margin end
+        return a.kn.id < b.kn.id
+    end)
+    local TIER = { A = 3, B = 2, C = 1 }
+    for id, e in pairs(Pool.BlueEntries and Pool.BlueEntries() or {}) do
+        local seen = Pool.keys and Pool.keys[id .. ":0"]           -- 拍卖行给过的物品键里的物品等级，比行情站的可靠
+        if seen and seen.itemLevel then e.ilvl = seen.itemLevel end
+        if (e.ilvl or 0) > 0 then
+            local sell, ever = Pool.Sell(e.kn.name)
+            e.sell, e.sold, e.want, e.mine, e.margin = sell, ever, 0, 0, (e.kn.target or 0) - (e.kn.buy or 0)
+            e.rank, e.spd = TIER[e.kn.tier or "C"] or (e.kn.ctl and 4) or 1, e.spd or 0
+            blues[#blues + 1] = e
+        end
+    end
+    table.sort(blues, function(a, b)
+        if a.sell ~= b.sell then return a.sell > b.sell end
+        if a.rank ~= b.rank then return a.rank > b.rank end
+        if a.spd ~= b.spd then return a.spd > b.spd end
         return a.kn.id < b.kn.id
     end)
     local cap = math.min(POOL_MAX, ForeverQuantDB.favCap or POOL_MAX)      -- 排在后面的直接不查，不再逐件轮流
-    for i = #list, cap + 1, -1 do list[i] = nil end
+    local nb = math.min(#blues, math.max(Pool.BLUE_SLOTS, cap - #list), cap)
+    local ng = math.min(#list, cap - nb)
+    nb = math.min(#blues, cap - ng)
+    for i = #list, ng + 1, -1 do list[i] = nil end
+    for i = 1, nb do list[#list + 1] = blues[i] end
+    Pool.nGreen, Pool.nBlue = ng, nb
     return list
 end
 function Pool.Size() return #Pool.Build() end
@@ -2939,7 +3178,8 @@ function Pool.Judge(e, prices)
     return op
 end
 -- 蓝色武器单独扫一遍：每轮自动扫货（快扫或全量）之后做。一次浏览查询把 40 级以下的蓝色武器全拿回来（每把的最低价），
--- 和要盯的那二十来把对一下，够便宜的再逐件细查。不占偏好位，也不用自己拼物品键。
+-- 和要盯的那些对一下，够便宜的再逐件细查。这一遍不占偏好位、不用自己拼物品键，所有要盯的蓝武都看得到；
+-- 其中最好卖的那几十把另外也放进偏好池（见 Pool.Build），每轮快扫都查，不用等这一遍。
 function Pool.BlueEntries()
     local out, marks = {}, ForeverQuantDB.marks or {}
     for _, r in ipairs(data.blue and data.blue.items or {}) do
@@ -2949,7 +3189,7 @@ function Pool.BlueEntries()
                                       blue = "控价", line = ctl.bid, ctl = ctl }, best = 2, ilvl = r.ilvl or 0, blue = 1 }
         elseif r.snipe and (r.line or 0) > 0 and marks[r.item_id .. ":0"] ~= "no" then
             out[r.item_id] = { kn = { id = r.item_id, name = r.name, suffix = 0, target = r.ref, buy = r.line, best = 2, stars = 2,
-                                      blue = r.snipe .. "·" .. (r.tier or "C") .. "档", line = r.line, tier = r.tier or "C" }, best = 2, ilvl = r.ilvl or 0, blue = 1 }
+                                      blue = r.snipe .. "·" .. (r.tier or "C") .. "档", line = r.line, tier = r.tier or "C" }, best = 2, ilvl = r.ilvl or 0, blue = 1, spd = r.spd }
         end
     end
     return out
@@ -3042,7 +3282,7 @@ Pool.frame:SetScript("OnEvent", function(_, event)
             end
             local q = Pool.BlueResults(C_AuctionHouse.GetBrowseResults())
             Pool.bq = nil
-            Pool.blueN = Pool.blueSeen or 0                 -- 蓝武单独计数：不算进偏好池的件数（偏好位只放绿装那 100 件）
+            Pool.blueN = Pool.blueSeen or 0                 -- 蓝武单独计数：这一遍浏览看到的蓝武件数（和偏好池里那几十把是两回事）
             Pool.queue, Pool.detail = q, (Pool.detail or 0) + #q
             if #q == 0 then PoolDone() end
             return
@@ -3337,13 +3577,15 @@ function Trade.Stock()
     if Trade.stock and GetTime() - (Trade.stockAt or 0) < 5 then return Trade.stock end
     local st, Lg = {}, ForeverQuantLedger
     local function at(name) st[name] = st[name] or { have = 0, sold = 0, exp = 0, sold7 = 0, ever = 0, fast = 0 } return st[name] end
-    for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do if h.name then at(h.name).have = at(h.name).have + 1 end end
+    for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do if h.name then at(h.name).have, at(h.name).seen = at(h.name).have + 1, true end end
     if Lg and Lg.Build then
         Lg.Build()
         local dayAgo, weekAgo = time() - 86400, time() - Trade.FLOP.days * 86400
         for _, r in ipairs(Lg.rows or {}) do
             -- 流拍惩罚用的两个数：最近几天这种货流拍了几次、真卖出了几次（定价出错那一晚贱卖掉的不算卖得动）
             if r.name and r.status == "expired" and (r.ended or 0) >= weekAgo then at(r.name).exp = at(r.name).exp + 1 end
+            -- 经手过：挂过（在挂、流拍、卖出都算）。定价出错那一晚贱卖掉的不算，免得那批货既不算卖出过、又被当成卖不动
+            if r.name and not (r.status == "sold" and (r.posted or 0) >= Pricing.BAD_FROM and (r.posted or 0) <= Pricing.BAD_TO) then at(r.name).seen = true end
             if r.name and r.status == "sold" and not ((r.posted or 0) >= Pricing.BAD_FROM and (r.posted or 0) <= Pricing.BAD_TO) then
                 at(r.name).ever = at(r.name).ever + 1                                 -- 正常卖出过几次（不限时间）：只接卖出过的货用
                 if (r.sold or 0) >= weekAgo then
@@ -3443,11 +3685,12 @@ function Trade.GuardReport(arg)
         b.off and "|cffff6060关着|r" or (Trade.on and "|cff40ff40开着|r" or "跟着「自动买入」，现在没开"), n, SilverText(b.spent), SilverText(b.daily or Trade.GUARD.daily),
         Trade.GUARD.perName, Trade.GUARD.minSold, math.floor(Trade.GUARD.frac[1] * 100 + 0.5), Trade.GUARD.maxOthers))
 end
--- 只接卖出过的货：这件货我们自己正常卖出过至少一次才算"验证过"。ForeverQuantDB.buyNew = true 时不设这个限制。
+-- 进过货却一件没卖出去的不再加仓：经手过（手里有、挂过）而从没正常卖出过的货不算"验证过"；
+-- 从没经手过的新货算通过（评分说该买就先买一件试，之后要等它卖掉才接着买）。ForeverQuantDB.buyNew = true 时不设这个限制。
 function Trade.Proven(name)
     if ForeverQuantDB and ForeverQuantDB.buyNew then return true end
     local e = name and Trade.Stock()[name]
-    return e ~= nil and e.ever > 0
+    return e == nil or e.ever > 0 or not e.seen
 end
 -- 流拍惩罚：一种货（按名字，带后缀）最近 7 天里「流拍次数 - 卖出次数」记作净流拍。
 --   净流拍 2 次 -> 以后买它，目标卖价先按 75% 算；3 次 -> 按 50% 算；4 次及以上 -> 不买。
@@ -3953,8 +4196,10 @@ local Action = { seen = nil, nextPing = 0, pinging = false }
 ForeverQuantAction = Action
 local actionBtn = CreateFrame("Button", "ForeverQuantActionButton", UIParent)
 actionBtn:SetScript("OnClick", function()
+    -- 信号亮着时来的按键都算"电脑端在线"：以前只认心跳那一下，连着买货 / 上架超过两分半钟时心跳排不上，面板就误报"没连上"
+    if buySignal:On() then Action.seen = GetTime() end
     if Action.pinging then
-        Action.seen, Action.pinging = GetTime(), false
+        Action.pinging = false
         buySignal:Hide()
     end
     Action.nextPing = GetTime() + 60
@@ -5181,10 +5426,10 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         ForeverQuantScan.Stop()
     elseif cmd == "guard" then                              -- 保护性收货：看状态 / 开关 / 改每天的总额
         ForeverQuantTrade.GuardReport(string.match(string.lower(msg or ""), "^%a+%s+(%S+)"))
-    elseif cmd == "new" then                                -- 新货（我们没卖出过的）接不接：/fq new on 接，/fq new off 不接（默认）
+    elseif cmd == "new" then                                -- 进过货还没卖出过的要不要接着买：/fq new on 接着买，/fq new off 不买（默认）
         local sub = string.match(string.lower(msg or ""), "^%a+%s+(%a+)")
         if sub == "on" or sub == "off" then ForeverQuantDB.buyNew = (sub == "on") or nil; ForeverQuantTrade.stockAt = nil end
-        print("|cff55ccffFQ|r 新货（我们自己没卖出过的）：" .. (ForeverQuantDB.buyNew and "也自动买。" or "不自动买，只接卖出过的。你亲手标「要」的照买。") .. " /fq new on|off 切换。")
+        print("|cff55ccffFQ|r 进过货但还一件没卖出去的：" .. (ForeverQuantDB.buyNew and "也接着买。" or "不再加仓，等卖出一件再说；从没进过的新货照评分买。你亲手标「要」的照买。") .. " /fq new on|off 切换。")
     elseif cmd == "flop" then                               -- 流拍惩罚：现在哪些货被罚着
         ForeverQuantTrade.FlopReport()
     elseif cmd == "goods" then                              -- 大宗捡漏：看状态 / 改上限（见 Scan.lua 的 GOODS 段）

@@ -1,4 +1,6 @@
 """把建议写成插件能读的 Lua 文件。"""
+import hashlib
+import json
 from pathlib import Path
 
 from .config import ROOT
@@ -64,6 +66,21 @@ def blue_lines(blue):
     ids = blue.get("ref_ids") or []
     if ids:
         lines.append("        ref_ids = { " + ", ".join(str(i) for i in ids) + " },")
+    if blue.get("guide"):                       # 按职业 / 等级段 / 用法整理的蓝武（见 quant/blueguide.py）
+        lines.append("        guide = {")
+        for c in blue["guide"]:
+            lines.append(f"            {{ cls = {lua_str(c['cls'])}, bands = {{")
+            for b in c["bands"]:
+                lines.append(f"                {{ band = {lua_str(b['band'])}, lo = {b['lo']}, hi = {b['hi']}, roles = {{")
+                for r in b["roles"]:
+                    lines.append(f"                    {{ role = {lua_str(r['role'])}, unit = {lua_str(r['unit'])}, items = {{")
+                    for it in r["items"]:
+                        lines.append(f"                        {{ id = {it['id']}, name = {lua_str(it['name'])}, bop = {'true' if it['bop'] else 'false'}, score = {it['score']}, "
+                                     f"txt = {lua_str(it['txt'])}, src = {lua_str(it['src'])}, pick = {lua_str(it['pick'])} }},")
+                    lines.append("                    } },")
+                lines.append("                } },")
+            lines.append("            } },")
+        lines.append("        },")
     return lines + ["    },"]
 
 
@@ -138,6 +155,12 @@ def de_lines(de):
     return lines
 
 
+def rule_version(rule):
+    """打分规则的版本号：规则本身（配置 + 天赋权重）的摘要。只看规则，不看行情——
+    导出的规则片段里"热门后缀"有一部分是按当天挂价溢价算的，天天在变，不能拿来当版本。"""
+    return hashlib.md5(json.dumps(rule, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:8]
+
+
 def rule_lines(rule_export):
     """筛选规则的 Lua 片段：插件拿它在游戏内直接筛，不用等电脑端。"""
     if not rule_export:
@@ -153,6 +176,7 @@ def rule_lines(rule_export):
         lines.append(f"        {k} = {{ " + ", ".join(f"[{lua_str(x)}] = true" for x in r[k]) + " },")
     lines.append("        effect_keywords = { " + ", ".join(lua_str(k) for k in r["effect_keywords"]) + " },")
     lines.append("        stats_cn = { " + ", ".join(f"[{lua_str(l)}] = {lua_str(v)}" for l, v in r["stats_cn"].items()) + " },")
+    lines.append("        boost = { " + ", ".join(f"[{lua_str(l)}] = {n}" for l, n in (r.get("boost") or {}).items()) + " },")
     lines.append("        nstats = { " + ", ".join(f"[{lua_str(l)}] = {n}" for l, n in r["nstats"].items()) + " },")
     for name in ("value", "star", "role", "ok", "role_key", "role_value", "tier", "need", "multi", "multi_note", "multi_n", "role_short"):
         lines.append(f"        {name} = {{")
@@ -168,6 +192,8 @@ def rule_lines(rule_export):
     for label, stats in r["stats"].items():
         lines.append(f"            [{lua_str(label)}] = {lua_str('+'.join(stats))},")
     lines += ["        },", "    },"]
+    # 规则的版本号：插件发现它变了，就把"以前到过几星"的旧记录清掉（那是按旧规则打的分）
+    lines.insert(1, f"        ver = {lua_str(r.get('ver', '0'))},")
     return lines
 
 

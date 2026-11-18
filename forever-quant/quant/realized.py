@@ -184,7 +184,7 @@ def on_hand(us):
 
 class Model:
     def __init__(self, w=None, base=0.0, n=None):
-        self.w, self.base, self.n, self.have, self.sold = w or {}, base, n or {}, {}, None
+        self.w, self.base, self.n, self.have, self.sold, self.seen = w or {}, base, n or {}, {}, None, None
 
     def p(self, fs):
         return 1 / (1 + math.exp(-(self.base + sum(self.w.get(f, 0.0) for f in fs))))
@@ -263,9 +263,11 @@ def build(db, rule):
         return None, {}, None, us
     m, own, chk = fit(rows), own_prices(us), holdout(rows)
     m.have = on_hand(us)[0]
-    m.sold = sorted(own_prices(us, 1))                    # 正常卖出过至少一次的货：只接这些
+    m.sold = sorted(own_prices(us, 1))                    # 正常卖出过至少一次的货
+    # 经手过的货（买过、挂过；贱卖那一晚卖掉的不算）：经手过却一件没卖出去的不再加仓，从没经手过的新货不拦
+    m.seen = sorted({u["name"] for u in us if not (u["state"] == "sold" and BAD[0] <= u["posts"][-1]["t"] <= BAD[1])})
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps({"at": int(time.time()), "rows": len(rows), "model": m.dump(), "own": own, "check": chk, "have": m.have, "sold": m.sold}, ensure_ascii=False), encoding="utf-8")
+    OUT.write_text(json.dumps({"at": int(time.time()), "rows": len(rows), "model": m.dump(), "own": own, "check": chk, "have": m.have, "sold": m.sold, "seen": m.seen}, ensure_ascii=False), encoding="utf-8")
     return m, own, chk, us
 
 
@@ -273,7 +275,7 @@ def load():
     try:
         d = json.loads(OUT.read_text(encoding="utf-8"))
         m = Model(d["model"]["w"], d["model"]["base"], d["model"]["n"])
-        m.have, m.sold = d.get("have") or {}, d.get("sold")
+        m.have, m.sold, m.seen = d.get("have") or {}, d.get("sold"), d.get("seen")
         return m, {k: tuple(v) for k, v in d["own"].items()}
     except (OSError, ValueError, KeyError):
         return None, {}
@@ -319,9 +321,10 @@ def adjust(cands, m, own, at, rule, s):
                        f"算上流拍降价，最后平均落袋价约 {gear.silver(take)}")
         if dup:
             c.notes.append(f"实测：手里已经有 {dup} 件一模一样的，上面的概率已经把「和自己抢买家」算进去了")
-        if m.sold is not None and c.name not in m.sold:
-            c.stars = 1                                       # 只接卖出过的货（游戏里也按这条拦；你亲手标「要」的除外）
-            c.reason = "没卖出过 · " + c.reason
+        seen = m.seen if m.seen is not None else m.have       # 老的模型文件没有"经手过"这张表：按手里有的算
+        if m.sold is not None and c.name in seen and c.name not in m.sold:
+            c.stars = 1                                       # 进过货却一件没卖出去的不再加仓（游戏里也按这条拦；你亲手标「要」的除外）
+            c.reason = "进过货还没卖出过 · " + c.reason
         elif n >= MIN_CELL and p < HARD:
             c.stars = 1
             c.reason = ("手里已有，难卖 · " if dup else "实测难卖 · ") + c.reason

@@ -71,8 +71,12 @@ class Fit(unittest.TestCase):
         m.sold = ["好之腕轮"]
         a, b2 = mk("好之护腕"), mk("好之腕轮")
         R.adjust([a, b2], m, {}, at, rule, {"ah_cut": 0.05})
-        self.assertEqual((a.stars, b2.stars), (1, 3))          # 只接卖出过的：没卖出过的压到一星
-        self.assertIn("没卖出过", a.reason)
+        self.assertEqual((a.stars, b2.stars), (3, 3))          # 从没经手过的新货不拦
+        m.seen = ["好之护腕", "好之腕轮"]
+        a = mk("好之护腕")
+        R.adjust([a], m, {}, at, rule, {"ah_cut": 0.05})
+        self.assertEqual(a.stars, 1)                           # 经手过却没卖出过的：压到一星
+        self.assertIn("还没卖出过", a.reason)
 
 
 if __name__ == "__main__":

@@ -25,7 +25,13 @@ C_AuctionHouse = {
     ConfirmCommoditiesPurchase = function(id, qty) CALLS[#CALLS + 1] = "confirm " .. id .. " " .. qty end,
     CancelCommoditiesPurchase = function() CALLS[#CALLS + 1] = "cancel" end,
     PostCommodity = function(loc, dur, qty, price) CALLS[#CALLS + 1] = "post " .. qty .. " @" .. price .. " dur" .. dur end,
+    -- 单独查一件货的挂单：查询发出去，下一次 Tick 的末尾回结果（NOW_BOOK[id] 是它现在的挂单）
+    MakeItemKey = function(id) return { itemID = id } end,
+    SendSearchQuery = function(key) PENDING = key.itemID; SEARCHED[#SEARCHED + 1] = key.itemID end,
+    GetNumCommoditySearchResults = function(id) return #(NOW_BOOK[id] or {}) end,
+    GetCommoditySearchResultInfo = function(id, i) local t = NOW_BOOK[id][i] return { unitPrice = t.price, quantity = t.qty, numOwnerItems = t.own } end,
 }
+NOW_BOOK, SEARCHED = {}, {}
 FRAMES = {}
 function CreateFrame()
     local f = { events = {}, scripts = {} }
@@ -42,8 +48,16 @@ ForeverQuantRecommendations = { wave = { at = NOW - 600, items = {
     { item_id = 4338, name = "Mageweave Cloth", level = 560, trend = 0.02 },
     { item_id = 8170, name = "Rugged Leather", level = 2000, trend = -0.30 },
 } } }
+function Press() if G.Wanted() then G.Act() end end      -- 电脑端按一次动作键
 function Fire(event, a, b) for _, f in ipairs(FRAMES) do if f.events[event] and f.scripts.OnEvent then f.scripts.OnEvent(f, event, a, b) end end end
-function Tick(sec) CLOCK = CLOCK + (sec or 0.4) for _, f in ipairs(FRAMES) do if f.scripts.OnUpdate then f.scripts.OnUpdate(f, sec or 0.4) end end end
+function Tick(sec)
+    CLOCK = CLOCK + (sec or 0.4)
+    for pass = 1, 2 do          -- 买之前先单独查一遍挂单：为了老测试的节奏不变，查询在同一个 Tick 里发出去并回来
+        for _, f in ipairs(FRAMES) do if f.scripts.OnUpdate then f.scripts.OnUpdate(f, sec or 0.4) end end
+        if not (ForeverQuantGoods and ForeverQuantGoods.look and not ForeverQuantGoods.look.sent) then break end
+    end
+    if PENDING and not NO_ANSWER then local id = PENDING; PENDING = nil; Fire("COMMODITY_SEARCH_RESULTS_UPDATED", id) end
+end
 '''
 # 正常行情：5 银 60 铜起，一路往上，后面很厚
 BOOK = "{ {price=560, qty=300}, {price=565, qty=500}, {price=580, qty=900} }"
@@ -100,7 +114,7 @@ class GoodsTest(unittest.TestCase):
 
     # ---------- 整个流程 ----------
     def consider(self, tiers=MISPRICED, item=4338):
-        self.L.execute(f"ForeverQuantDB.waveAt = NOW; G.Consider({item}, {tiers})")
+        self.L.execute(f"ForeverQuantDB.waveAt = NOW; NOW_BOOK[{item}] = {tiers}; G.Consider({item}, {tiers})")
 
     def calls(self):
         return list(self.g.CALLS.values())
@@ -115,6 +129,9 @@ class GoodsTest(unittest.TestCase):
         self.L.execute("G.Toggle()")
         self.consider()
         self.L.execute("Tick()")
+        self.assertEqual(self.calls(), [])                       # 要报价这一步也得在真实按键里做（否则游戏拦下来）
+        self.assertTrue(self.g.G.Wanted())
+        self.L.execute("Press()")
         self.assertEqual(self.calls(), ["start 4338 40"])
         self.assertFalse(self.g.G.Wanted())                      # 报价没回来之前不请按键
         self.L.execute("Fire('COMMODITY_PRICE_UPDATED', 200, 8000)")
@@ -148,7 +165,7 @@ class GoodsTest(unittest.TestCase):
     def test_quote_higher_than_expected_cancels(self):
         self.L.execute("G.Toggle()")
         self.consider()
-        self.L.execute("Tick(); Fire('COMMODITY_PRICE_UPDATED', 560, 22400)")       # 便宜的被人抢走了，报的是正常价
+        self.L.execute("Tick(); Press(); Fire('COMMODITY_PRICE_UPDATED', 560, 22400)")       # 便宜的被人抢走了，报的是正常价
         self.assertEqual(self.calls(), ["start 4338 40", "cancel"])
         self.assertFalse(self.g.G.Wanted())
         self.assertEqual(self.g.MONEY, 1000000)
@@ -164,10 +181,10 @@ class GoodsTest(unittest.TestCase):
         self.L.execute("G.Toggle(); ForeverQuantDB.goods.budget = 10000")
         self.buy_again = None
         self.consider()
-        self.L.execute("Tick(); Fire('COMMODITY_PRICE_UPDATED', 200, 8000); G.Act(); Fire('COMMODITY_PURCHASE_SUCCEEDED')")
+        self.L.execute("Tick(); Press(); Fire('COMMODITY_PRICE_UPDATED', 200, 8000); G.Act(); Fire('COMMODITY_PURCHASE_SUCCEEDED')")
         self.L.execute("ForeverQuantRecommendations.wave.items[3] = { item_id = 2589, name = 'x', level = 560, trend = 0 }")
         self.consider(item=2589)                                 # 压货上限 1 金，已经压了 80 银：第二种货只能买 20 银的
-        self.L.execute("Tick()")
+        self.L.execute("Tick(); Press()")
         self.assertEqual(self.calls()[-1], "start 2589 10")
 
     def test_waits_while_other_trading_is_busy(self):
@@ -175,7 +192,7 @@ class GoodsTest(unittest.TestCase):
         self.consider()
         self.L.execute("Tick() Tick()")
         self.assertEqual(self.calls(), [])
-        self.L.execute("ForeverQuantTrade.state = 'idle'; Tick()")
+        self.L.execute("ForeverQuantTrade.state = 'idle'; Tick(); Press()")
         self.assertEqual(self.calls(), ["start 4338 40"])
 
     def test_stale_plan_is_dropped(self):
@@ -187,18 +204,144 @@ class GoodsTest(unittest.TestCase):
     def test_api_error_stops_everything(self):
         self.L.execute("G.Toggle(); C_AuctionHouse.StartCommoditiesPurchase = function() error('no such thing') end")
         self.consider()
-        self.L.execute("Tick()")
+        self.L.execute("Tick(); Press()")
         self.assertFalse(self.g.G.On())
         self.assertTrue(any("已自动停手" in s for s in self.g.SAID.values()))
         self.consider()
         self.L.execute("Tick()")
         self.assertFalse(self.g.G.Wanted())
 
-    def test_falling_item_is_not_bought(self):
+    def test_falling_item_is_swept_when_the_gap_is_real(self):
+        """跌势里"标错价"那条不做，但下面一段和上面的厚价位之间是断层的话，买断这条照做（玩家 2026-11-16 定的）。"""
+        self.assertIn("跌势", self.plan("{ {price=700, qty=40}, {price=2000, qty=300} }", "{ level = 2000, trend = -0.3 }")[1])
         self.L.execute("G.Toggle()")
         self.consider("{ {price=700, qty=40}, {price=2000, qty=300} }", item=8170)
         self.L.execute("Tick()")
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.calls(), [])                                                     # 没有历史价：不做
+        self.L.execute("""ForeverQuantDB.wave = {}; G.hist = nil
+            for i = 1, 20 do table.insert(ForeverQuantDB.wave, string.format("#WAVE|%d|8170|1900|400|0|0|0", NOW - i * 600)) end""")
+        self.consider("{ {price=700, qty=40}, {price=2000, qty=300} }", item=8170)
+        self.L.execute("Tick(); Press()")
+        self.assertEqual(self.calls(), ["start 8170 40"])
+
+    # ---------- 买断低价段 ----------
+    GLOBE = "{ {price=3088,qty=19}, {price=3188,qty=6}, {price=3200,qty=1}, {price=3700,qty=3}, {price=3900,qty=13}, {price=4500,qty=4}, {price=5100,qty=19}, {price=5200,qty=8}, {price=5400,qty=13}, {price=5498,qty=79}, {price=5998,qty=60} }"
+
+    def sweep(self, tiers, afford=400000, typical=6000):
+        return self.L.eval(f"function() local p, why = G.Sweep(7079, {tiers}, {{ afford = {afford}, typical = {typical} }}) return p, why end")()
+
+    def test_sweep_is_capped_by_the_real_going_price(self):
+        """2026-11-16 的 Frilled Lichen：一整天都在 25 银成交，上面 70 银挂着 38 件没人买的。那 133 件不是低价段，是正常价。"""
+        lichen = "{ {price=2499,qty=8}, {price=2500,qty=1}, {price=2594,qty=119}, {price=3000,qty=3}, {price=3252,qty=2}, {price=7000,qty=38}, {price=8000,qty=7} }"
+        self.assertEqual(self.sweep(lichen, typical=30000)[0].sell, 6999)                      # 不看行情的话就会这么干
+        p, why = self.sweep(lichen, typical=2550)
+        self.assertIsNone(p); self.assertIn("没有够低的一段", why)
+        self.assertEqual(self.sweep(self.GLOBE, typical=5000)[0].sell, 5000)                   # 厚价位比平时价高：按平时价挂
+        self.assertIn("不知道平时价", self.sweep(self.GLOBE, typical="nil")[1])
+
+    def test_falling(self):
+        """便宜分两种：突然冒出来的一批（之前一小时还在平时价附近）可以收；已经滑了一阵的是在跌，估值跟着降、标出来、不自动买断。"""
+        def hist(item, lows):                       # lows：从旧到新，每十分钟一个
+            n = len(lows)
+            return "".join(f'table.insert(ForeverQuantDB.wave, "#WAVE|" .. (NOW - {(n - 1 - k) * 600}) .. "|{item}|{low}|500|0|0|0")\n' for k, low in enumerate(lows))
+        self.L.execute("ForeverQuantDB.waveAt = NOW + 7; ForeverQuantDB.wave = {}\n"
+                       + hist(1, [888] * 20 + [580])                               # 龙虾：一直 888，这次突然 580
+                       + hist(2, [6096] * 12 + [5596] * 5 + [5400, 5400, 3000])      # 火箭燃油：滑了一小时再跳水
+                       + hist(3, [888] * 19 + [580, 580]))                         # 砸下来的那批挂了两轮还在：仍然算突然
+        F, V = self.L.eval("G.Falling"), self.L.eval("G.Value")
+        self.assertFalse(F(1)[0])
+        self.assertEqual(V(1)[0], 888)
+        fall, rec, typ = F(2)
+        self.assertTrue(fall)
+        self.assertEqual((rec, typ), (5596, 6096))
+        v, src, falling = V(2)
+        self.assertEqual((v, falling), (5596, True))
+        self.assertIn("在跌", src)
+        self.assertFalse(F(3)[0])
+
+    def test_typical_is_the_median_of_our_own_scans(self):
+        self.L.execute("""ForeverQuantDB.waveAt = NOW; ForeverQuantDB.wave = {}
+            for i = 1, 20 do table.insert(ForeverQuantDB.wave, string.format("#WAVE|%d|7079|%d|150|0|0|0", NOW - i * 600, 5000 + i * 10)) end
+            table.insert(ForeverQuantDB.wave, string.format("#WAVE|%d|7079|100|150|0|0|0", NOW - 2 * 86400))      -- 一天以前的不算
+            for i = 1, 5 do table.insert(ForeverQuantDB.wave, string.format("#WAVE|%d|99|700|150|0|0|0", NOW - i * 600)) end""")
+        self.assertEqual(self.g.G.Typical(7079), 5100)
+        self.assertIsNone(self.g.G.Typical(99))                                                # 只扫到过 5 次：不够
+
+    def test_sweep_the_globe_of_water_book(self):
+        """2026-11-16 17:11 纯水之球的真实盘面：玩家手动买了 40 银以下的 42 个挂 50 银。系统：连 45 银那 4 个零星的一起买，挂到 51 银那一档下面。"""
+        p, _ = self.sweep(self.GLOBE)
+        self.assertEqual((p.qty, p.cost, p.sell), (46, 142800 + 18000, 5099))
+        self.assertEqual(p.net, int(5099 * 0.95) * 46 - 160800)
+        self.assertTrue(p.sweep)
+
+    def test_sweep_needs_a_real_gap(self):
+        self.assertIn("没有够低的一段", self.sweep(BOOK)[1])                                  # 正常行情
+        p, why = self.sweep("{ {price=330, qty=30}, {price=380, qty=40}, {price=440, qty=40}, {price=500, qty=40}, {price=560, qty=300} }")
+        self.assertIsNone(p)                                                                   # 一路缓缓走低：哪一档都不成立
+        self.assertIn("阶梯", self.sweep("{ {price=300, qty=30}, {price=450, qty=14}, {price=560, qty=300} }")[1])
+        self.assertIn("没有够厚的价位", self.sweep("{ {price=200, qty=10}, {price=560, qty=5}, {price=700, qty=5} }")[1])
+        self.assertIn("赚不到三成", self.sweep("{ {price=440, qty=40}, {price=560, qty=300} }")[1])
+
+    def test_sweep_must_afford_the_whole_segment(self):
+        p, why = self.sweep(self.GLOBE, afford=100000)
+        self.assertIsNone(p); self.assertIn("不够把这一段买断", why)
+
+    def test_big_low_volume_lifts_price_past_thin_walls(self):
+        """低价段量够大：上面零星的货（哪怕 15 件一小堆）也一起买，挂到更高、更厚的那一档下面。"""
+        p, _ = self.sweep("{ {price=200, qty=200}, {price=500, qty=15}, {price=560, qty=300} }")
+        self.assertEqual((p.qty, p.sell), (215, 559))
+        p, _ = self.sweep("{ {price=200, qty=40}, {price=500, qty=15}, {price=560, qty=300} }")
+        self.assertEqual((p.qty, p.sell), (40, 499))                                           # 量不大：只买到第一个厚价位下面
+
+    def test_sweep_leans_on_our_own_listing(self):
+        """我们挂在 50 银，有人压到 30 银：把压价的买掉，挂回和自己同价。自己那一档不买。"""
+        p, _ = self.sweep("{ {price=3000, qty=10}, {price=5000, qty=8, own=8}, {price=5100, qty=30} }")
+        self.assertEqual((p.qty, p.sell), (10, 5000))
+        self.assertIn("自己挂的", self.sweep("{ {price=4000, qty=10, own=10}, {price=5100, qty=30} }")[1])
+
+    def test_listed_stock_counts_toward_the_cap(self):
+        self.buy()
+        self.L.execute("BAG[4338] = 40; Tick(); G.Act(); BAG[4338] = 0; Tick()")
+        self.assertEqual(self.g.G.Held(), 8000)                                                # 挂出去了还没卖：照样算压货
+        self.L.execute("G.Listed(4338, 10)")                                                   # 扫描看到自己只剩 10 件挂着
+        self.assertEqual(self.g.G.Held(), 2000)
+        self.L.execute("NOW = NOW + 9 * 3600")
+        self.assertEqual(self.g.G.Held(), 0)                                                   # 八小时到期
+
+    def test_looks_up_the_item_before_asking_for_a_quote(self):
+        """2026-11-17 实测：不先单独查这件货，报价一直不回来。买之前先查，并拿最新的挂单核一遍。"""
+        self.L.execute("G.Toggle()")
+        self.consider()
+        self.L.execute("Tick(); Press()")
+        self.assertEqual(list(self.g.SEARCHED.values()), [4338])
+        self.assertEqual(self.calls(), ["start 4338 40"])
+
+    def test_aborts_when_the_book_changed_or_never_answers(self):
+        self.L.execute("G.Toggle()")
+        self.consider()
+        self.L.execute("NOW_BOOK[4338] = { {price=200, qty=10}, {price=560, qty=300} }; Tick()")     # 便宜的被人买走了 30 件
+        self.assertNotIn("start 4338 40", self.calls())
+        self.assertTrue(any("挂单变了" in s for s in self.g.SAID.values()))
+        self.setUp()
+        self.L.execute("G.Toggle()")
+        self.consider()
+        self.L.execute("NO_ANSWER = true; Tick() Tick(6)")
+        self.assertNotIn("start 4338 40", self.calls())
+        self.assertTrue(any("没等到这件货的挂单" in s for s in self.g.SAID.values()))
+
+    def test_refresh_one_item(self):
+        self.L.execute("""NOW_BOOK[7079] = { {price=3000, qty=5, own=0}, {price=3000, qty=5, own=0}, {price=5000, qty=8, own=8}, {price=5100, qty=30, own=0} }
+            OKR = G.Refresh(7079, function(t, why) GOT = t end); Tick()""")
+        w = self.g.ForeverQuantDB.waveLast[7079]
+        self.assertTrue(self.g.OKR)
+        self.assertEqual((w.min, w.q0, len(list(w.tiers.values())), w.tiers[1].qty, w.other), (3000, 10, 3, 10, 3000))
+        self.assertEqual(len(list(self.g.GOT.values())), 3)
+        self.L.execute("AH_OPEN = false; OK2, WHY2 = G.Refresh(7079, function() end)")
+        self.assertIn("先打开拍卖行", self.g.WHY2)
+
+    def test_new_caps(self):
+        cfg = self.g.G.Cfg()
+        self.assertEqual((cfg.budget, cfg.perBuy), (1000000, 400000))
 
     def test_post_price_follows_market_but_never_below_cost(self):
         self.buy()
@@ -207,7 +350,28 @@ class GoodsTest(unittest.TestCase):
         self.setUp(); self.buy()
         self.L.execute("BAG[4338] = 40; ForeverQuantDB.waveLast = { [4338] = { t = NOW, min = 210 } }; Tick() Tick()")
         self.assertFalse(self.g.G.Wanted())                                     # 掉到 2 银 10 铜：挂出去要亏，先不挂
-        self.assertTrue(any("先不挂" in s for s in self.g.SAID.values()))
+        self.assertTrue(any("还不到卖点" in s for s in self.g.SAID.values()))
+
+    def test_sell_point_depends_on_our_cost_and_how_long_we_held(self):
+        """买入均价 2 银。行情 2 银 60 铜：现在挂赚 23%，刚买时要 30% -> 捂着；捂 12 小时后只要 20% -> 挂；行情涨了按高的挂。"""
+        self.buy()
+        self.L.execute("BAG[4338] = 40; ForeverQuantDB.waveLast = { [4338] = { t = NOW, min = 261 } }; Tick() Tick()")
+        self.assertFalse(self.g.G.Wanted())
+        self.L.execute("NOW = NOW + 12 * 3600; ForeverQuantDB.waveLast[4338].t = NOW; Tick()")
+        self.assertTrue(self.g.G.Wanted())
+        self.L.execute("G.Act()")
+        self.assertEqual(self.calls()[-1], "post 40 @260 dur2")
+        self.setUp(); self.buy()
+        self.L.execute("BAG[4338] = 40; ForeverQuantDB.waveLast = { [4338] = { t = NOW, min = 800 } }; Tick(); G.Act()")
+        self.assertEqual(self.calls()[-1], "post 40 @799 dur2")                 # 行情比计划的 5 银 59 铜高：按高的挂
+        self.setUp(); self.buy()
+        self.L.execute("BAG[4338] = 40; NOW = NOW + 60 * 3600; ForeverQuantDB.waveLast = { [4338] = { t = NOW, min = 215 } }; Tick() Tick()")
+        self.assertFalse(self.g.G.Wanted())                                     # 捂了 60 小时：214 铜扣抽成只赚 1.5%，不到 5%，还是不卖
+        self.L.execute("ForeverQuantDB.waveLast[4338] = { t = NOW, min = 400, other = 300 }; Tick(); G.Act()")
+        self.assertEqual(self.calls()[-1], "post 40 @299 dur2")                 # 知道哪些是别人的：压别人的最低价，不压自己
+        self.setUp(); self.buy()
+        self.L.execute("BAG[4338] = 40; NOW = NOW + 2 * 3600; Tick() Tick()")
+        self.assertFalse(self.g.G.Wanted())                                     # 买了两小时、没有新行情：等扫描
 
 
 if __name__ == "__main__":
