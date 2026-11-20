@@ -42,6 +42,9 @@ C_Item = {
 }
 ''')
 L.execute(open("addon/ForeverQuant/Recommendations.lua", encoding="utf-8").read())
+# 这里比的是"规则本身"两边算得一不一样。插件另外还叠了实测指数（rule.sell）和老主顾通道，电脑端是在 realized.adjust 里另做的，
+# 两边本来就不同，比之前先拿掉。
+L.execute("if ForeverQuantRecommendations.rule then ForeverQuantRecommendations.rule.sell = nil end")
 L.execute(open("addon/ForeverQuant/Core.lua", encoding="utf-8").read())
 items = L.globals().ITEMS
 effects = L.globals().EFFECTS

@@ -4,8 +4,8 @@ local data = ForeverQuantRecommendations or {}
 local gearAll = data.opportunities or {}
 local gearBudget = {}
 for _, op in ipairs(gearAll) do if op.affordable then gearBudget[#gearBudget + 1] = op end end
-local showAll = false
-local gear = gearBudget             -- 当前显示的那份；按钮在"本金内 / 全部"之间切换
+local showAll = true                -- 「含买不起的」开关 2026-11-19 去掉了（预算早就取消了），一律显示全部
+local gear = gearAll
 local recipes = data.recipes or {}
 local deList = data.disenchant or {}
 local watches = data.watch or {}
@@ -71,7 +71,7 @@ local function Gap(op)
     return (op.target_unit_price or 0) / op.max_unit_price
 end
 local function Verdict(op, raw)
-    -- 囤够了：同一件货手里加挂着的已经有 2 件，而它最近一天卖出不到 2 件——再便宜也先不买，免得自己成了最大的卖家却没人接。
+    -- 囤够了：同一件货手里加挂着的件数，不超过"最近一天卖出的件数 + 1"（最多 4 件）——再便宜也先不买，免得自己成了最大的卖家却没人接。
     -- （你亲手点「要」的那一下照买；控价的货有自己的件数上限，不走这条）
     local T = ForeverQuantTrade
     if T and T.Overstocked and not op.ctlBuy and not op.guard and op.marked ~= "no" and T.Overstocked(op.name) then return "full" end
@@ -119,12 +119,25 @@ local function Verdict(op, raw)
         return "look"
     end
     if op.strategy ~= "GEAR" then return "skip" end
+    -- 老主顾（Trade.Fast）：按自己的成交价算，差价够 1.6 倍就买，不看星级。同款印证过的（op.peer），目标价已经压到同款以下，取低的那个
+    local own = T and T.Fast and (op.max_unit_price or 0) <= T.FAST.maxPrice and T.Fast(op.name)
+    if own then
+        local t, price = own, op.max_unit_price or 0
+        if op.peer and (op.target_unit_price or 0) < t then t = op.target_unit_price or 0 end
+        if price > 0 and t >= price * T.FAST.gap and math.floor(t * (1 - AH_CUT)) - price >= (RULE and RULE.min_unit_profit or 1500) then return "buy" end
+    end
+    -- 起买线跟着"好不好卖"走（玩家 2026-11-18 定的：要的是真能卖出去的流动性，利润倍数可以让）：
+    -- 这类货（类型 + 后缀）实测明显好卖的（op.si >= 114）2 倍就买，不低于平均的 2.5 倍，没有实测数据的照旧（三星 2.5 倍、二星 3 倍）。
     local stars, gap = op.stars or 1, Gap(op)
+    local si = op.si or 0
+    local liq = (T and T.GAP_LIQ) or 2.0                   -- 实测明显好卖的那些类别的起买线（Trade.GAP_LIQ）
+    local need3 = (si >= 114) and liq or GAP_OK
+    local need2 = (si >= 114) and liq or ((si >= 100) and GAP_OK or GAP_BIG)
     if stars >= 3 then
-        if gap < GAP_OK then return "hesitate" end
+        if gap < need3 then return "hesitate" end
         return op.verified and "buy" or "look"
     end
-    if stars == 2 and gap >= GAP_BIG then return op.verified and "buy" or "look" end
+    if stars == 2 and gap >= need2 then return op.verified and "buy" or "look" end
     return "skip"
 end
 ForeverQuantVerdict = Verdict       -- 给测试用
@@ -149,7 +162,7 @@ local function ApplyMarks(list)
             local st = op.model_stars or op.stars or 1
             ForeverQuantDB.known[k] = { target = op.target_unit_price, buy = op.max_unit_price, suffix = op.suffix_id or 0, stars = st,
                 best = math.max(st, old and (old.best or old.stars) or 0),               -- 历史上到过的最高星级：决定进不进高概率池
-                verified = (op.model_verified or op.verified or (old and old.verified)) and true or false,
+                verified = (op.model_verified or op.verified or (old and old.verified)) and true or false, si = op.si or (old and old.si),
                 ilvl = (op.ikey and op.ikey.itemLevel) or (old and old.ilvl), id = op.item_id, name = op.name, t = time() }
         end
         if op.model_stars == nil then op.model_stars, op.model_verified = op.stars or 1, op.verified end
@@ -349,7 +362,7 @@ local VIEWS = {
                 for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do
                     if h.name == r.name then
                         if h.vendor then return "|cffff8040该卖店了（挂不动）|r" end
-                        local re = (h.relist or 0) > 0 and string.format("，流拍 %d 次", h.relist) or ""
+                        local re = (h.relist or 0) > 0 and string.format("，已挂 %d 小时", h.relist * 8 + 0.5) or ""
                         return string.format("|cffffd040待上架%s%s|r", h.post and (" " .. SilverText(h.post)) or "", re)
                     end
                 end
@@ -725,7 +738,12 @@ end
 function VIEWS.tod.Rows()
     local G, DB = ForeverQuantGoods, ForeverQuantDB
     local T = VIEWS.tod
-    local at = (DB and DB.waveAt or 0) .. "|" .. (T.ver or 0)
+    local held, sig = {}, 0                           -- 手里有的大宗货（大宗模块名单上的批次）：排在最上面，名字前标出件数
+    for _, lot in ipairs((DB and DB.goods and DB.goods.lots) or {}) do
+        held[lot.id] = (held[lot.id] or 0) + (lot.qty or 0)
+        sig = sig + lot.id + (lot.qty or 0)
+    end
+    local at = (DB and DB.waveAt or 0) .. "|" .. (T.ver or 0) .. "|" .. sig
     if T.cache and T.cacheAt == at then return T.cache end
     T.open, T.keep = T.open or {}, T.keep or {}
     local model, items = {}, {}
@@ -736,11 +754,17 @@ function VIEWS.tod.Rows()
         seen[id] = true
         local w = DB and DB.waveLast and DB.waveLast[id]
         local m = model[id]
-        if not (w and time() - (w.t or 0) < 7200) and not m then return end
+        if not (w and time() - (w.t or 0) < 7200) and not m and not held[id] then return end
         local live = w and time() - (w.t or 0) < 7200 and w or nil
         local r = T.keep[id] or { item_id = id }
         T.keep[id] = r
         r.m, r.w, r.name = m, live, (m and m.name) or ("物品" .. id)
+        r.held = held[id]
+        if r.held then
+            local nm = m and m.name
+            for _, lot in ipairs(DB.goods.lots) do if lot.id == id and lot.name then nm = nm or lot.name end end
+            r.name = "|cffffd040[持" .. r.held .. "]|r " .. (nm or ("物品" .. id))
+        end
         r.value, r.valueSrc = nil, nil
         r.falling = nil
         if G then r.value, r.valueSrc, r.falling = G.Value(id) end
@@ -750,9 +774,11 @@ function VIEWS.tod.Rows()
         if r.falling and r.ratio < 9 then r.ratio = r.ratio + 2 end       -- 在跌的货再便宜也排到后面：那不是机会
         items[#items + 1] = r
     end
+    for id in pairs(held) do add(id) end
     for id in pairs(DB and DB.waveLast or {}) do add(id) end           -- 扫到的每一种都列出来，都能点
     for _, r in ipairs(todRows) do add(r.item_id) end
-    table.sort(items, function(a, b)                 -- 现价比估值便宜得多的排前面；估不出价值的排最后
+    table.sort(items, function(a, b)                 -- 手里有的排最前；其余现价比估值便宜得多的排前面；估不出价值的排最后
+        if (a.held ~= nil) ~= (b.held ~= nil) then return a.held ~= nil end
         if a.ratio ~= b.ratio then return a.ratio < b.ratio end
         return a.item_id < b.item_id
     end)
@@ -1181,7 +1207,8 @@ local function LiveCompute(list)
                             for _, o in ipairs(others) do if o <= med * 10 then kept[#kept + 1] = o end end   -- 乱挂的天价不算
                         end
                         local ref = kept[1]
-                        if ref and ref >= price * RULE.min_gap then
+                        local si0 = RULE.sell and RULE.sell[g.key] and RULE.sell[g.key][r.label]      -- 实测好卖的类别，差价要求放低
+                        if ref and ref >= price * ((si0 and si0 >= 114 and math.min(RULE.min_gap, 2.0)) or (si0 and si0 >= 100 and math.min(RULE.min_gap, 2.5)) or RULE.min_gap) then
                             local target = math.floor(ref * 0.95)
                             -- 替代品：同类型、同部位、相近等级里，对同一个职业同样好或更好的其他装备
                             local roleKey = RULE.role_key and RULE.role_key[g.key] and RULE.role_key[g.key][r.label]
@@ -1209,6 +1236,10 @@ local function LiveCompute(list)
                                 local ok
                                 if RULE.ok then ok = RULE.ok[g.key] and RULE.ok[g.key][r.label] or false   -- 细到"类型+角色"的验证表
                                 else ok = RULE.confirmed[g.key] and not unsure end
+                                -- 实测指数（×100）：这类货（类型 + 后缀）我们自己挂过 15 次以上才有。一次挂单卖掉的概率 ÷ 平均水平。
+                                -- 不低于平均的，当作"有成交验证"（这本来就是成交验证）；明显好卖的再加 10 分；明显难卖的压到一星。
+                                local si = RULE.sell and RULE.sell[g.key] and RULE.sell[g.key][r.label]
+                                if si and si >= 100 and not unsure then ok = true end
                                 local parts = {}
                                 for i = 1, math.min(#kept, 5) do parts[i] = SilverText(kept[i]) end
                                 local note = string.format("%s %s，物品等级 %d%s；这件装备的地板价 %s\n同件装备其他热门后缀挂价：%s\n%s",
@@ -1260,7 +1291,7 @@ local function LiveCompute(list)
                                     score = (ok and 50 or 20) + math.min(profit, 10000) / 10000 * 50
                                 end
                                 score = math.floor((score + (scarce and (RULE.scarcity_bonus or 10) or 0)
-                                    + tierBonus + boost
+                                    + tierBonus + boost + ((si and si >= 114) and 10 or 0)
                                     + (need and (RULE.need_bonus or 5) or 0)
                                     + (multi or 0)
                                     + (star and (RULE.highlight_bonus or 15) or 0)) * 10 + 0.5) / 10
@@ -1277,16 +1308,41 @@ local function LiveCompute(list)
                                 if nRoles then why[#why + 1] = nRoles .. "职业都要" end
                                 if need then why[#why + 1] = "圣骑要智力" end
                                 if twink then why[#why + 1] = "39级档" end
+                                if si then why[#why + 1] = (si >= 114 and "实测好卖") or (si >= 100 and "实测卖得动") or (si < 75 and "实测难卖") or nil end
                                 if rv then why[#why + 1] = (nAlt == 0) and "无替代品" or ("替代" .. nAlt .. "件") end
                                 local stars = (score >= (RULE.stars_3 or 85)) and 3 or ((score >= (RULE.stars_2 or 55)) and 2 or 1)
+                                if si and si < 75 then stars = 1 end
+                                if si then note = note .. string.format("\n实测：这类货一次挂单卖掉的概率是平均水平的 %d%%", si) end
                                 out[#out + 1] = { item_id = r.e.id, suffix_id = r.e.suffix, name = r.e.name, strategy = "GEAR",
-                                    stars = stars, reason = table.concat(why, " · "), ikey = r.e.key, verified = ok and true or false,
+                                    stars = stars, reason = table.concat(why, " · "), ikey = r.e.key, verified = ok and true or false, si = si,
                                     max_unit_price = price, target_unit_price = target, max_quantity = 1, expected_profit = profit,
                                     score = score, highlight = star and true or false, premium = tier and true or false, note = note,
                                     key = r.e.id .. ":" .. r.e.suffix .. ":" .. price }
                             end
                         end
                     end
+                end
+            end
+        end
+    end
+    -- 老主顾：这件货（带后缀的全名）我们自己卖出过好几次、很少流拍。它值多少不用猜——就是我们自己的成交价。
+    -- 所以不要求"别的后缀挂得贵三倍"，也不看星级：现价不到自己成交价中位的 1/1.6，就是候选（规则见 Trade.FAST）。
+    local TF = ForeverQuantTrade
+    if TF and TF.Fast then
+        local got = {}
+        for _, op in ipairs(out) do got[op.key] = true end
+        for _, g in pairs(groups) do
+            for _, r in ipairs(g.rows) do
+                local price, key = r.e.price, r.e.id .. ":" .. r.e.suffix .. ":" .. r.e.price
+                local own, n = nil, nil
+                if not got[key] and price > 0 and price <= TF.FAST.maxPrice then own, n = TF.Fast(r.e.name) end
+                if own and own >= price * TF.FAST.gap and math.floor(own * (1 - AH_CUT)) - price >= RULE.min_unit_profit then
+                    got[key] = true
+                    out[#out + 1] = { item_id = r.e.id, suffix_id = r.e.suffix, name = r.e.name, strategy = "GEAR", fast = true,
+                        stars = 2, verified = true, ikey = r.e.key, key = key, score = 60, max_quantity = 1,
+                        max_unit_price = price, target_unit_price = own, expected_profit = math.floor(own * (1 - AH_CUT)) - price,
+                        reason = string.format("老主顾 · 卖出过 %d 次，中位 %s，这件只挂它的 %d%%", n, SilverText(own), math.floor(price * 100 / own + 0.5)),
+                        note = string.format("这件货我们自己正常卖出过 %d 次，最近几次成交价的中位是 %s。目标价就用它，不看别的后缀挂多少。", n, SilverText(own)) }
                 end
             end
         end
@@ -1631,13 +1687,13 @@ do
     e:SetScript("OnLeave", function() GameTooltip:Hide() end)
 end
 ForeverQuantModes.autoBtn, ForeverQuantModes.scanning = btnAuto, function() return autoOn end
-ForeverQuantModes.allBtn = MakeButton("鬼子进村", 0, 90, function() ForeverQuantModes.All() end)       -- 左下角的普通按钮：只管开，不管关
+ForeverQuantModes.allBtn = MakeButton("鬼子进村", 0, 90, function() ForeverQuantModes.All() end)       -- 左下角的普通按钮：没全开就全开，全开着就全关
 do
     local b = ForeverQuantModes.allBtn
     b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT", 10, 7)
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("一键全开：绿装的自动扫货、自动买入、自动上架，加上蓝装的扫货、买入、上架，六个开关一起打开，再加上「大宗套利」页的大宗捡漏。只开不关，要关去点各自的开关。各开关原来的规矩和上限都不变（蓝装照样受预算限制）。", 1, 1, 1, true)
+        GameTooltip:AddLine("一键全开：绿装的自动扫货、自动买入、自动上架，蓝装的扫货、买入、上架，大宗，自动取信，全部打开。全都开着的时候再点一次 = 全部关掉。各开关原来的规矩和上限都不变（蓝装照样受预算限制）。", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1648,7 +1704,17 @@ VIEWS.tod.toggle = ModeButton(10, 100, function()
     if frame.Relayout then frame.Relayout() end
 end, "大宗货里明显标错价的那几件，自动买下来、按正常价挂回去。只做把握大的：最便宜的一小批（不超过 100 件）比正常价位便宜四成以上，转手扣抽成还净赚三成以上，而且电脑端的模型认得这件货、没在跌。单次最多 5 金、压货合计最多 20 金（/fq goods 能改）。买到的货走邮箱，取回背包后自动挂，只挂这次买的件数。开着时每 10 分钟扫一次大宗货。「鬼子进村」会一起打开它。")
 VIEWS.tod.toggle:Hide()
-ForeverQuantModes.sweepBtn = ModeButton(550, 110, function() ForeverQuantModes.Sweep() end,
+-- 买卖页上另外两个开关：大宗（和「大宗套利」页那个是同一个开关）、自动取信（= /fq walk on | off）
+ForeverQuantModes.goodsBtn = ModeButton(400, 66, function()
+    if ForeverQuantGoods then ForeverQuantGoods.Toggle() end
+    if frame:IsShown() then Refresh() end
+end, "大宗货的自动买卖（和「大宗套利」页的「大宗捡漏」是同一个开关）：明显标错价的买下来按正常价挂回去；低价段整段买下挂到厚价位下面。价格在跌的不买。上限用 /fq goods 改。「鬼子进村」会一起开关它。")
+ForeverQuantModes.walkBtn = ModeButton(470, 96, function()
+    if ForeverQuantWalk then ForeverQuantWalk.Slash(ForeverQuantModes.walking() and "off" or "on") end
+    if frame:IsShown() then Refresh() end
+end, "自动取信：拍卖行开着、手上没活、有新信、离上一趟够久时，角色自己走到信箱取信再走回来（路线用 /fq walk rec 录）。开着它，绿装只挂 2 小时（保证金是 8 小时的四分之一），流拍的靠它取回来按新行情重挂；关了就退回挂 8 小时。关掉只是不再出发，正在走的那一趟用 /fq walk stop 停。「鬼子进村」会一起开关它。")
+ForeverQuantModes.walking = function() return (ForeverQuantDB and ForeverQuantDB.walk and ForeverQuantDB.walk.on) and true or false end
+ForeverQuantModes.sweepBtn = ModeButton(570, 110, function() ForeverQuantModes.Sweep() end,
     "默认开着。上架查同款价时，如果最便宜的一两件明显是标错的（比后面的同款便宜一半以上），不跟着它压价，直接买下来，买到的一起挂。关掉后只贴着同款最低价挂，不买。")
 
 for i = 1, NCOL do
@@ -1913,6 +1979,7 @@ function Refresh()
     credit:SetText("")        -- 界面上不显示数据来源（用户决定）
     if scene == "fish" then modeFish:Show() else modeFish:Hide() end
     if scene == "trade" then modeSnipe:Show(); modePress:Show(); ForeverQuantModes.sweepBtn:Show() else modeSnipe:Hide(); modePress:Hide(); ForeverQuantModes.sweepBtn:Hide() end
+    if scene == "trade" and mode ~= "blue" and mode ~= "tod" then ForeverQuantModes.goodsBtn:Show(); ForeverQuantModes.walkBtn:Show() else ForeverQuantModes.goodsBtn:Hide(); ForeverQuantModes.walkBtn:Hide() end
     if scene == "fish" then btnScan:Hide() else btnScan:Show() end
     if scene == "trade" then
         local text, can = "上架背包里的货", true
@@ -1926,8 +1993,7 @@ function Refresh()
     end
     if mode == "watch" then btnWatch:Show() else btnWatch:Hide() end
     if mode == "gear" then
-        btnAll:Set(showAll, string.format("含买不起的 %d 条", #gearAll - #gearBudget))
-        btnAll:Show()
+        btnAll:Hide()
     else
         btnAll:Hide()
     end
@@ -1937,7 +2003,7 @@ function Refresh()
         sub:SetText(string.format("已卖出 %d 笔 · 净赚合计 %s（%d 笔缺买入价没算）· 平均 %s 卖掉 · 在售 %d · 流拍 %d%s",
             sum.sold, SilverText(sum.net), sum.noCost, sum.sold > 0 and Dur(sum.avgTook) or "-", sum.open, sum.expired,
             sum.bestHour and string.format(" · 卖出最多的时段 %02d 点（%d 笔）", sum.bestHour, sum.bestHourN) or ""))
-        foot:SetText("买入和上架从接口上记，卖出和流拍靠系统消息；你不在线时卖掉的要等上线后收到消息才记上。")
+        foot:SetText(string.format("只显示在手的货和最近一天了结的（最多 40 笔），共 %d 笔记录都算在上面的合计里。卖出和流拍靠系统消息，不在线时卖掉的上线后才记上。", #(ForeverQuantLedger.rows or {})))
     elseif mode == "blue" then
         btnLive:Hide()
         local t
@@ -2001,6 +2067,8 @@ function Refresh()
     modeSnipe:Set(M.sniping and M.sniping(), "自动买入")
     modePress:Set(M.pressing and M.pressing(), "自动上架")
     M.sweepBtn:Set(M.sweeping and M.sweeping(), "买断压价单")
+    M.goodsBtn:Set(ForeverQuantGoods and ForeverQuantGoods.On(), "大宗")
+    M.walkBtn:Set(M.walking(), "自动取信")
     if scene == "trade" then M.allBtn:Show() else M.allBtn:Hide() end
     VIEWS.blue.tab:SetText(string.format("蓝装捡漏 (%d)", data.blueBuyN or 0))
     if mode == "blue" then
@@ -2925,7 +2993,7 @@ function Pool.RuleReset()
     local n = 0
     for _, v in pairs(db.known or {}) do
         if (v.best or v.stars or 1) >= 2 then n = n + 1 end
-        v.best, v.stars, v.verified = nil, 1, false
+        v.best, v.stars, v.verified, v.si = nil, 1, false, nil
     end
     db.ruleVer, db.ruleAt = ver, time()
     return n
@@ -3000,6 +3068,8 @@ function Pool.Size() return #Pool.Build() end
 local function FavKey(id, suffix) return id .. ":" .. (suffix or 0) end
 local function PoolCheap(kn, price)                         -- 这个价值不值得细查 / 做成候选
     if kn.blue then return price <= kn.line end             -- 蓝色武器：低于买入线（参照卖价的六成）
+    local own = price <= Trade.FAST.maxPrice and Trade.Fast(kn.name)                   -- 老主顾：按自己的成交价，1.6 倍就够
+    if own and own >= price * Trade.FAST.gap and math.floor(own * (1 - AH_CUT)) - price >= POOL_MIN_PROFIT then return true end
     return price * POOL_GAP <= kn.target and math.floor(kn.target * (1 - AH_CUT)) - price >= POOL_MIN_PROFIT
 end
 local function FavUsable()
@@ -3103,7 +3173,7 @@ function Pool.FavResults(results)
         elseif price and not kn.blue and Trade.GuardWant(kn.name, price, 0) then
             q[#q + 1] = e                                   -- 我们挂着的货被人压到收货线以下：细查，看要不要保护性收货
         end
-        if price and not kn.blue then Trade.GuardSee(kn.name, kn.id, price) end
+        if price and not kn.blue then Trade.GuardSee(kn.name, kn.id, price); Trade.UnderSee(kn.name, kn.id, price) end
     end
     local TAKE = 6                                          -- 偏好位以外的，每轮轮流逐件查 6 件
     Pool.rot = Pool.rot or 0
@@ -3128,7 +3198,10 @@ function Pool.Judge(e, prices)
         if kn.ctl then kn.target, kn.line = kn.ctl.ask, kn.ctl.bid end      -- 控价的货不看别人挂多少：低于收货线就提醒
     end
     local profit = math.floor(kn.target * (1 - AH_CUT)) - low
-    local guard = not kn.blue and not PoolCheap(kn, low) and Trade.GuardWant(kn.name, low, #prices)
+    -- 我们正挂着这种货、对方压到了收货线以下：一律按保护性收货走，哪怕它便宜到本来也算"够便宜"。
+    -- （以前是"够便宜的走普通候选"，2026-11-18 起普通候选手里有 1 件就算囤够了，结果压得越狠的反而被「囤够了」拦下不收。）
+    local mineOpen = (Trade.Stock()[kn.name] or {}).open or 0          -- 查回来的挂单里有我们自己的那几件：数"别人的同款"时要去掉
+    local guard = not kn.blue and Trade.GuardWant(kn.name, low, math.max(0, #prices - mineOpen))
     if not PoolCheap(kn, low) and not guard then return nil end
     local key = kn.id .. ":" .. (kn.suffix or 0) .. ":" .. low
     for _, op in ipairs(gearAll) do if op.key == key then return nil end end          -- 名单里已经有这条挂单了
@@ -3142,7 +3215,7 @@ function Pool.Judge(e, prices)
             reason = string.format("保护性收货 · 我们挂着 %d 件 %s 起，这件只挂 %d%%", nMine, SilverText(mine), math.floor(low * 100 / mine + 0.5)) }
     end
     local op = { item_id = kn.id, suffix_id = kn.suffix or 0, name = kn.name, strategy = kn.blue and "BLUE" or "GEAR", ikey = e.ikey, key = key,
-        stars = kn.best or kn.stars or 1, verified = kn.verified and true or false, isNew = true,
+        stars = kn.best or kn.stars or 1, verified = kn.verified and true or false, isNew = true, si = kn.si,
         max_unit_price = low, target_unit_price = kn.target, max_quantity = 1, expected_profit = profit, score = 0,
         reason = string.format("高概率池 · 以前到过 %d 星", kn.best or kn.stars or 1),
         note = "这条是快扫查到的：目标价沿用它上次出现在名单里时的估价，没有重新按全市场算。" }
@@ -3583,7 +3656,7 @@ function Trade.Stock()
         local dayAgo, weekAgo = time() - 86400, time() - Trade.FLOP.days * 86400
         for _, r in ipairs(Lg.rows or {}) do
             -- 流拍惩罚用的两个数：最近几天这种货流拍了几次、真卖出了几次（定价出错那一晚贱卖掉的不算卖得动）
-            if r.name and r.status == "expired" and (r.ended or 0) >= weekAgo then at(r.name).exp = at(r.name).exp + 1 end
+            if r.name and r.status == "expired" and (r.ended or 0) >= weekAgo then at(r.name).exp = at(r.name).exp + Trade.ExpUnit(r.dur) end
             -- 经手过：挂过（在挂、流拍、卖出都算）。定价出错那一晚贱卖掉的不算，免得那批货既不算卖出过、又被当成卖不动
             if r.name and not (r.status == "sold" and (r.posted or 0) >= Pricing.BAD_FROM and (r.posted or 0) <= Pricing.BAD_TO) then at(r.name).seen = true end
             if r.name and r.status == "sold" and not ((r.posted or 0) >= Pricing.BAD_FROM and (r.posted or 0) <= Pricing.BAD_TO) then
@@ -3607,9 +3680,26 @@ function Trade.Stock()
     Trade.stock, Trade.stockAt = st, GetTime()
     return st
 end
+-- 压货的头号原因是同一件货买了好几件：自己已经挂着 1 件同款时，一次挂单卖掉的概率从 72% 掉到 48%，2 件 40%，3 件以上 27%。
+-- 所以一件货手里能有几件，看它最近一天真卖出了几件：没卖出的只留 1 件，卖出 1 件的可以有 2 件……最多 STOCK_CAP 件。
+-- （2026-11-18 以前是"有 2 件且一天卖不到 2 件才算囤够"，一天卖 2 件以上的不封顶——能量之强化腰带就这样囤到了 7 件。）
+Trade.STOCK_CAP = 4
+Trade.GAP_LIQ = 2.0                                        -- 实测明显好卖的类别（指数 114 以上）：差价 2 倍就买
 function Trade.Overstocked(name)
     local e = name and Trade.Stock()[name]
-    return e ~= nil and e.have >= Trade.STOCK_MAX and e.sold < Trade.STOCK_FAST
+    return e ~= nil and e.have >= math.min(Trade.STOCK_CAP, 1 + e.sold)
+end
+-- 老主顾：这件货（带后缀的全名）正常卖出过 minSold 次以上，而且 卖出 ÷ (卖出 + 最近一周流拍) 不低于 rate。
+-- 对它们收得狠一些（玩家 2026-11-18 定的：收货再激进一些，但集中在好卖的东西上）：
+--   现价 × gap 不超过自己成交价的中位就买（别的货要 2.5 ~ 3 倍，而且要星级够）；单件价可以到 maxPrice（别的货是 30 银）。
+-- 囤货上限、流拍惩罚、你标的「不要」照旧管着。返回 自己成交价的中位, 卖出过几次；不够格返回 nil。
+Trade.FAST = { minSold = 3, rate = 0.6, gap = 1.6, maxPrice = 6000 }
+function Trade.Fast(name)
+    local e = name and Trade.Stock()[name]
+    if not e or e.ever < Trade.FAST.minSold or e.ever / (e.ever + e.exp) < Trade.FAST.rate then return nil end
+    local own = Pricing.OwnSold(name)
+    if not own then return nil end
+    return own, e.ever
 end
 -- 快货慢货：一种货最近 7 天有结果的挂单（卖掉 + 流拍）里，一小时内卖掉的占几成。不足 4 次的不知道，返回 nil。
 -- 实测这是货自己的脾气（前半段慢的后半段还是慢），而慢货每件赚的并不少，只是要多挂几次——所以只用来排上架的先后，不用来决定买不买。
@@ -3634,7 +3724,8 @@ end
 --   3. 别人的同款挂单不超过 2 件（多了是行情在跌，不是个别压价）
 --   4. 每种货每天最多收 2 件，每天总共最多花 Trade.GUARD.daily（/fq guard 金数 改；/fq guard off 关）
 -- 跟「自动买入」的开关走。浅压价不管：它只抢走一个买家，买下来反而多压一件还不赚。
-Trade.GUARD = { frac = { 0.75, 0.73, 0.66 }, minSold = 3, maxOthers = 2, perName = 2, daily = 100000 }
+-- 2026-11-18 玩家要收得更狠、集中在好卖的货上：每天总额 10 金 -> 20 金；每种每天还是 2 件（多收同一种就是压货）（这里收的本来就只限卖出过 3 次以上的货）。
+Trade.GUARD = { frac = { 0.75, 0.73, 0.66 }, minSold = 3, maxOthers = 2, perName = 2, daily = 200000 }
 function Trade.GuardBook()                                 -- 今天收了多少（跨天清零）
     local today = date("%Y%m%d")
     local b = ForeverQuantDB.guard
@@ -3675,6 +3766,73 @@ function Trade.GuardSee(name, id, price)
     local msg = table.concat({ id or 0, name, price, e.low, e.open, e.have, e.ever, line or 0 }, "\t")
     pcall(function() ForeverQuantWire.Note("UNDER", msg) end)
 end
+-- 被压价的撤下来重挂（2026-11-19，走路取信通了之后才做得了：撤下来的货寄到信箱，要有人去取）。
+-- 为什么：拍卖行按价格排，被人压着就排在后面。账本里 1187 笔有准确时刻的卖出，七成在挂出后 2 小时内成交，
+--   4 小时以后每小时的成交只有头两小时的十分之一左右——挂了 3 小时还被压着的，等下去多半是流拍。
+-- 规则（全部满足才撤）：
+--   1. 快扫看到别人的同款挂得比我们最低的那件便宜；压得深到该买下来的归保护性收货，这里不管
+--   2. 我们那件已经挂了 3 小时以上（剩余不到 5 小时），又不是快到期的（剩余 2.1 小时以上；快到期的等它自己流拍，省押金）。
+--      绿装改挂 2 小时以后（Trade.PostDur），新挂的单永远够不上这一条，所以这套规则只管还挂着 8 小时的（蓝装、关了自动取信时挂的）
+--   3. 贴着对方的价重挂还赚：扣完手续费不低于买入价的 1.1 倍；买入价不详的，不低于自己正常卖出价的六成
+--   4. 「自动买入」和自动取信（/fq walk on）都开着；一种货一次只撤一件，同时排队的最多 3 件，一天最多 30 件
+-- 代价：撤单不退押金（约挂价的 3.5%）。/fq under off 关掉。
+Trade.UNDER = { minLeft = 2.1, maxLeft = 5, minProfit = 1.10, ownFrac = 0.6, queue = 3, daily = 30 }
+function Trade.UnderBook()
+    local today = date("%Y%m%d")
+    local b = ForeverQuantDB.under
+    if not b or b.day ~= today then b = { day = today, n = 0, off = b and b.off }; ForeverQuantDB.under = b end
+    return b
+end
+function Trade.UnderSee(name, id, price)
+    local U, b, w = Trade.UNDER, Trade.UnderBook(), ForeverQuantDB.walk
+    if b.off or not Trade.on or not (w and w.on) or b.n >= U.daily then return false end
+    local e = name and Trade.Stock()[name]
+    if not e or (e.open or 0) < 1 or not e.low or not price or price >= e.low then return false end
+    if Trade.Control(name) or Trade.GuardWant(name, price, 0) then return false end
+    Trade.cancelQ, Trade.repriced = Trade.cancelQ or {}, Trade.repriced or {}
+    local waiting = 0
+    for _, c in ipairs(Trade.cancelQ) do
+        if c.name == name then return false end
+        if c.under then waiting = waiting + 1 end
+    end
+    if waiting >= U.queue then return false end
+    local pick
+    for i = 1, (C_AuctionHouse.GetNumOwnedAuctions() or 0) do
+        local info = C_AuctionHouse.GetOwnedAuctionInfo(i)
+        if info and (info.status or 0) == 0 and info.auctionID and info.itemLink and not Trade.repriced[info.auctionID]
+            and string.match(info.itemLink, "%[(.-)%]") == name and (info.buyoutAmount or 0) > price then
+            local left = (info.timeLeftSeconds or 0) / 3600
+            if left >= U.minLeft and left <= U.maxLeft and (not pick or info.buyoutAmount < pick.buyoutAmount) then pick = info end
+        end
+    end
+    if not pick then return false end
+    local cost = 0
+    for _, r in ipairs(ForeverQuantLedger.rows or {}) do
+        if r.name == name and r.status == "open" and r.price == pick.buyoutAmount then cost = r.cost or 0 break end
+    end
+    if cost > 0 then
+        if math.floor(price * (1 - AH_CUT)) < cost * U.minProfit then return false end
+    else
+        local own = Pricing.OwnSold(name)
+        if not own or price < own * U.ownFrac then return false end
+    end
+    Trade.repriced[pick.auctionID] = true
+    b.n = b.n + 1
+    Trade.cancelQ[#Trade.cancelQ + 1] = { auctionID = pick.auctionID, name = name, was = pick.buyoutAmount, price = 0, ref = price,
+                                          id = (pick.itemKey and pick.itemKey.itemID) or id or 0, under = true }
+    if not ForeverQuantAction.key then ForeverQuantAction.Bind() end
+    print(string.format("|cff55ccffFQ|r |cffffd040被压价|r %s：我们挂 %s 已经 3 小时以上，有人挂 %s。撤下来，取信后贴着同款最低价重挂（今天第 %d 件）。",
+        name, SilverText(pick.buyoutAmount), SilverText(price), b.n))
+    return true
+end
+function Trade.UnderReport(arg)
+    local b = Trade.UnderBook()
+    if arg == "on" or arg == "off" then b.off = (arg == "off") or nil end
+    local w = ForeverQuantDB.walk
+    print(string.format("|cff55ccffFQ|r 被压价撤单重挂：%s。今天撤了 %d 件（上限 %d）。只撤挂 8 小时那一档里挂了 3 小时以上、离到期还有 2 小时以上、贴着对方价重挂仍然赚的（挂 2 小时的不撤，等它自己流拍回来重挂）；撤单不退押金。%s",
+        b.off and "关" or "开", b.n, Trade.UNDER.daily,
+        (b.off and "") or (not Trade.on and "现在不会撤：「自动买入」没开。") or (not (w and w.on) and "现在不会撤：自动取信没开（/fq walk on），撤下来的货没人去取。") or ""))
+end
 function Trade.GuardReport(arg)
     local b = Trade.GuardBook()
     if arg == "on" or arg == "off" then b.off = (arg == "off") or nil
@@ -3702,7 +3860,7 @@ function Trade.Flop(name)
     local net = e.exp - e.sold7
     if net < 2 then return nil end
     if net >= Trade.FLOP.stop then return 0, net, e.exp, e.sold7 end
-    return Trade.FLOP.cut[net] or 0, net, e.exp, e.sold7
+    return Trade.FLOP.cut[math.floor(net)] or 0, net, e.exp, e.sold7
 end
 function Trade.FlopReport()
     Trade.stockAt = nil
@@ -4005,6 +4163,7 @@ function Pricing.Fast(name)
     end
     return nil
 end
+Pricing.RELIST_KEEP = 0.85                                 -- 流拍一次，下次挂上次价的几成（电脑端 realized.py 的 RELIST_CUT 要跟它一致）
 Pricing.SOLO_LIFT = 1.15                                   -- 独家提价的幅度（相对自己卖出价的中位）
 Pricing.HOT, Pricing.HOT_BUMP = { "强盗之" }, 0.15         -- 好卖的词缀（名字开头）；没人压价时提多少
 local HOT_BUMP = Pricing.HOT_BUMP
@@ -4035,7 +4194,7 @@ local function PriceDecide(h, prices)
     end
     -- 好卖的词缀：没有同款压在我们下面时（没同款，或唯一一件同款挂得比原目标价高），原目标价多半估低了，往上提一档。
     -- 有两件以上同款时本来就跟着市场价走，不用提；流拍过的不提。
-    local hot = (h.relist or 0) == 0 and HotSuffix(h.name)
+    local hot = (h.relist or 0) < 1 and HotSuffix(h.name)
     if hot and (not low or (n == 1 and Undercut(low) > h.target)) then
         local up = math.floor(h.target * (1 + HOT_BUMP) / 100) * 100
         if low then up = math.min(up, Undercut(low)) end                    -- 不越过那一件同款
@@ -4047,7 +4206,7 @@ local function PriceDecide(h, prices)
     -- 依据是我们自己的成交：贴着中位挂的一次卖掉 84%，高出 5%-30% 的 79%，买家对这个幅度不敏感。有两件以上同款时照旧跟市场价。
     -- 秒卖的再往上走一档：最近两次都是挂出去 15 分钟内就被买走 = 标低了。这时不按中位、按最近那次的成交价再提 15%；
     -- 哪次卖得慢了（超过 15 分钟）就不再往上，回到按中位提。每一步仍受下面"不超过中位 1.3 倍"的限制，所以是一档一档爬的。
-    local solo = (h.relist or 0) == 0 and (not low or n == 1) and Pricing.OwnSold(h.name)
+    local solo = (h.relist or 0) < 1 and (not low or n == 1) and Pricing.OwnSold(h.name)
     if solo then
         local fast = Pricing.Fast(h.name)
         local base = (fast and fast > solo) and fast or solo
@@ -4058,22 +4217,22 @@ local function PriceDecide(h, prices)
                 fast and "最近两次都是 15 分钟内卖掉（标低了），按上次成交价" or "按自己卖出价中位", SilverText(base), math.floor((Pricing.SOLO_LIFT - 1) * 100 + 0.5))
         end
     end
-    -- 流拍后重新挂的：上次那个价没卖掉，这次要打折。每流拍一次降一成，一路降下去，不守成本；
+    -- 流拍后重新挂的：上次那个价没卖掉，这次要打折。每流拍一次降 15%（Pricing.RELIST_KEEP；2026-11-18 以前是一成，要流动性所以降得快些），一路降下去，不守成本；
     -- 同款有两件以上时跟市场价（哪怕低于成本）。降到"拍卖行到手还不如卖商店"时，就不再挂了，改成建议卖店。
     if (h.relist or 0) > 0 then
         local vendor = select(11, ItemInfo(h.item_id)) or 0
-        local cut = math.floor(h.target * (0.9 ^ h.relist) / 100) * 100
+        local cut = math.floor(h.target * (Pricing.RELIST_KEEP ^ h.relist) / 100) * 100
         if low and n >= 2 then
             post, why = math.min(Undercut(low), h.target), string.format("同款 %d 件，最低 %s", n, SilverText(low))      -- 跟市场，但不比上次挂得高
         else
             post, why = cut, low and string.format("只有 1 件同款挂 %s，不参考", SilverText(low)) or "没有同款在售"
         end
         post = math.min(post, cut > 0 and math.max(cut, post) or post)
-        why = why .. string.format("；流拍过 %d 次（上次挂 %s）", h.relist, SilverText(h.target))
+        why = why .. string.format("；已经挂过 %d 小时没卖掉（上次挂 %s）", h.relist * 8 + 0.5, SilverText(h.target))
         if post <= 0 or math.floor(post * (1 - AH_CUT)) <= vendor then
             h.vendor, h.fail = true, 9                          -- fail >= 2 的不会再被自动上架
             h.post, h.priced_at = nil, time()
-            print(string.format("|cff55ccffFQ|r %s 流拍 %d 次，再降就不如卖商店了（商店收 %s）。不再上架，带去商人那里卖掉就行，账上会自动记。",
+            print(string.format("|cff55ccffFQ|r %s 流拍 %.1f 次，再降就不如卖商店了（商店收 %s）。不再上架，带去商人那里卖掉就行，账上会自动记。",
                 h.name or "?", h.relist, SilverText(vendor)))
             return
         end
@@ -4083,11 +4242,11 @@ local function PriceDecide(h, prices)
     -- 流拍过的更要收着挂：第一次流拍后不超过卖出价中位，再流拍每次再降一成。
     local own = Pricing.OwnSold(h.name)
     local n = h.relist or 0
-    local lim = own and math.floor(own * (n == 0 and 1.3 or (0.9 ^ (n - 1))))
+    local lim = own and math.floor(own * (n < 1 and (1.3 - 0.3 * n) or (0.9 ^ (n - 1))))          -- 没挂满 8 小时的在 1.3 和 1 之间按比例收
     if lim and post and post > lim then
         post = math.max(100, math.floor(lim / 100) * 100)
         why = (why or "") .. string.format("；自己最近卖出价中位 %s，%s", SilverText(own),
-            n == 0 and "不超过它的 1.3 倍" or string.format("流拍 %d 次后不超过它%s", n, n > 1 and string.format("的 %d%%", math.floor(0.9 ^ (n - 1) * 100 + 0.5)) or ""))
+            n < 1 and string.format("不超过它的 %.2f 倍", 1.3 - 0.3 * n) or string.format("挂过 %d 小时后不超过它%s", n * 8 + 0.5, n > 1 and string.format("的 %d%%", math.floor(0.9 ^ (n - 1) * 100 + 0.5)) or ""))
     end
     local changed = h.post ~= post
     h.post, h.priced_at = post, time()
@@ -4158,6 +4317,21 @@ Pricing.frame:SetScript("OnUpdate", function()
     end
 end)
 
+-- 挂多久。保证金三档是 1 : 4 : 12（2026-11-19 游戏里用 /fq dep 实测），2 小时只要 8 小时的四分之一；
+-- 而我们卖掉的货 70% 是挂出去 2 小时内卖的，之后多半是被压价盖住了干等。自动取信跑起来以后，流拍的货会自己回来按新行情重挂，
+-- 所以绿装改挂 2 小时：等于每 2 小时免费重新定一次价。蓝装买家少，下架的那段空档更亏，仍挂 8 小时。
+-- /fq dur 2 | 8 改绿装的档；自动取信没开时退回 8 小时（没人取货，挂短了只会压在信箱里）。
+function Trade.PostDur(h)
+    if h and (h.blue or h.ctl) then return 2 end
+    local w = ForeverQuantDB and ForeverQuantDB.walk
+    if ForeverQuantDB and ForeverQuantDB.postDur == 2 then return 2 end
+    if not (w and w.on) then return 2 end
+    return 1
+end
+-- 这件待上架的货在不在背包里（不在 = 还在信箱，要去取）。取信那边用它判断有没有货要取
+function Trade.InBags(h) return h and h.item_id and FindInBags(h.item_id, h.suffix_id, h.name) ~= nil or false end
+-- 流拍一次算几次：流拍惩罚、降价这些规矩都是按"挂满 8 小时没卖掉 = 1 次"定的，挂 2 小时流拍只算 1/4 次
+function Trade.ExpUnit(durHours) return math.min(1, (durHours or 8) / 8) end
 local function DoPost(quiet)
     if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then
         if not quiet then print("|cff55ccffFQ|r 请先打开拍卖行") end
@@ -4171,7 +4345,7 @@ local function DoPost(quiet)
                 if not PriceReady(h) then return end       -- 价还没查好：后台在查，查好后按钮会变成"挂出"
                 local loc = ItemLocation:CreateFromBagAndSlot(bag, slot)
                 buySignal:Hide()
-                local ok, err = pcall(C_AuctionHouse.PostItem, loc, 2, 1, nil, h.post)       -- 时长取中间一档
+                local ok, err = pcall(C_AuctionHouse.PostItem, loc, Trade.PostDur(h), 1, nil, h.post)
                 if ok then
                     -- 等那个格子里的东西真的离开背包才算挂上。认格子不认名字：包里有两件同名的时候，
                     -- 挂掉一件、另一件还在，按名字找会以为没挂上，结果留下一条根本不存在的"待上架"
@@ -4555,11 +4729,13 @@ function Ledger.Expired(name, note, mode)        -- mode: nil = 账上在售的�
     else
         LAdd("EXPIRED", row and row.item_id or 0, 0, 1, 0, name, note)
     end
-    if row and row.item_id and row.item_id ~= 0 then
+    -- 大宗货退回来不走装备这条线：这里的"待上架"是一件一件按装备挂的，拿它挂大宗货会把整批的总价当成一件的价
+    -- （2026-11-19：黑铁矿石一件挂 40 金，挂不上、又被当成流拍、再降价再挂，账上刷出一串假的上架和卖出）。
+    if row and row.item_id and row.item_id ~= 0 and not (Ledger.bulk and Ledger.bulk[name]) then
         local kn = ForeverQuantTrade.Known(row.item_id, name)
         ForeverQuantTrade.AddHolding(row.item_id, kn and kn.suffix or 0, name, row.cost or 0, row.price or (kn and kn.target) or 0)
         local hs = ForeverQuantDB.holdings
-        hs[#hs].relist = math.min((row.re or 0) + 1, 5)
+        hs[#hs].relist = math.min((row.re or 0) + ForeverQuantTrade.ExpUnit(row.dur), 5)
         if not Ledger.quiet then
             print(string.format("|cff55ccffFQ|r %s 到期没卖掉，已放回待上架（上次挂 %s）。去邮箱取回后会按同款重新定价再挂。", name, SilverText(row.price or 0)))
         end
@@ -4605,8 +4781,10 @@ function Ledger.BagCheck()
     end
     local found = {}
     Ledger.quiet = true
+    local hs, bulk = ForeverQuantDB.holdings or {}, Ledger.bulk or {}
+    for i = #hs, 1, -1 do if hs[i].name and bulk[hs[i].name] then table.remove(hs, i) end end      -- 以前误放进待上架的大宗货：拿掉
     for name, n in pairs(bags) do
-        local extra = math.min(n - (cover[name] or 0), back[name] or 0)
+        local extra = bulk[name] and 0 or math.min(n - (cover[name] or 0), back[name] or 0)
         for i = 1, extra do                                 -- 先认去向不明的（挂得最早），再销还标着在售的，最后更正误记成卖出的
             local u, o = unk[name] or 0, open[name] or 0
             local m = "fix"
@@ -4638,7 +4816,20 @@ pcall(ledgerFrame.RegisterEvent, ledgerFrame, "MAIL_INBOX_UPDATE")
 pcall(ledgerFrame.RegisterEvent, ledgerFrame, "AUCTION_HOUSE_SHOW")
 ledgerFrame:SetScript("OnEvent", function(_, event, msg)
     if event == "CHAT_MSG_SYSTEM" then return Ledger.OnSystemMessage(msg) end
-    if event == "AUCTION_HOUSE_SHOW" then Ledger.askOwnedAt = GetTime() + 3; Ledger.bagAt = GetTime() + 4 return end
+    if event == "AUCTION_HOUSE_SHOW" then
+        Ledger.askOwnedAt = GetTime() + 3; Ledger.bagAt = GetTime() + 4
+        -- 每次登录 / 重载后第一次打开拍卖行：自动「鬼子进村」（2026-11-19 玩家要的；/fq autoall off 关掉）。
+        -- 只做这一次：之后你自己关掉的开关，不会因为再开拍卖行（比如取信回来）又被打开。
+        if not Ledger.autoAllDone and not (ForeverQuantDB and ForeverQuantDB.noAutoAll) then
+            C_Timer.After(2, function()
+                local M = ForeverQuantModes
+                if Ledger.autoAllDone or not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return end
+                Ledger.autoAllDone = true
+                if M and M.All and M.AllOn and not M.AllOn() and not M.allFlag then M.All() end
+            end)
+        end
+        return
+    end
     if event == "BAG_UPDATE_DELAYED" then Ledger.bagAt = GetTime() + 1.5 return end           -- 等背包停下来再看（取信时一件件进来）
     if event == "MAIL_INBOX_UPDATE" then Ledger.mailAt = Ledger.mailAt or (GetTime() + 0.5) return end
     if event == "OWNED_AUCTIONS_UPDATED" then Ledger.Reconcile() end
@@ -4690,7 +4881,9 @@ function Ledger.Reconcile()
     local n, unknown = 0, {}
     for i = #(Ledger.rows or {}), 1, -1 do                                   -- rows 是新的在前，倒着走 = 先挂的先算
         local r = Ledger.rows[i]
-        if r.status == "open" and r.name then
+        -- 大宗货不在这里对账："我的拍卖"里按名字认不出它，一挂出去就会被当成"没到期就不见了 = 卖掉了"，
+        -- 2026-11-19 以前就这样凭空补记了 700 多金的卖出（黑铁矿石一件 37 金卖了 8 件之类）。它的去向由大宗模块按背包件数结算。
+        if r.status == "open" and r.name and not (Ledger.bulk and Ledger.bulk[r.name]) then
             if (active[r.name] or 0) > 0 then
                 active[r.name] = active[r.name] - 1
             elseif soldAt[r.name] and #soldAt[r.name] > 0 then               -- 拍卖行明说它卖了（钱还押着）：准
@@ -4720,7 +4913,7 @@ end
 -- 拍卖时长的三档各是几小时：不同版本的客户端不一样（12/24/48 或 2/8/24），所以从"我的拍卖"里的剩余时间学，学到之前按 12/24/48 算
 function Ledger.DurHours(idx)
     local learned = ForeverQuantDB and ForeverQuantDB.durHours
-    return (learned and learned[idx]) or ({ 12, 24, 48 })[idx] or 24
+    return (learned and learned[idx]) or ({ 2, 8, 24 })[idx] or 8
 end
 function Ledger.LearnDur(idx, posted, left)
     if not idx or not posted or not left or left <= 0 then return end
@@ -4871,7 +5064,16 @@ function Ledger.Build()
     for _, line in ipairs((ForeverQuantDB and ForeverQuantDB.ledger) or {}) do
         local t, kind, id, suffix, qty, total, name, extra = string.match(line, "^(%d+)|(%u+)|(%d+)|(%-?%d+)|(%d+)|(%d+)|([^|]*)|?(.*)$")
         t, id, suffix, qty, total = tonumber(t), tonumber(id), tonumber(suffix), tonumber(qty), tonumber(total)
-        if kind == "BUY" then
+        -- 大宗货的账只认两样：买入（真花了钱）和按大宗方式的上架。老账里另有两种假记录，这里跳过：
+        --   · 被当成单件装备去挂的那些（POST 不带 commodity，价是整批的总价）；
+        --   · 对账时凭空补记的卖出（见 Ledger.Reconcile 里的说明）。大宗卖了多少钱没有逐笔记录，不计入卖货收回。
+        if kind == "POST" and extra == "commodity" then Ledger.bulk = Ledger.bulk or {}; Ledger.bulk[name] = true end
+        local isBulk = Ledger.bulk and Ledger.bulk[name]
+        if isBulk and ((kind == "POST" and extra ~= "commodity") or kind == "UNSOLD" or kind == "FOUND" or kind == "UNKNOWN" or kind == "PAID") then kind = "SKIP" end
+        if isBulk and kind == "SOLD" and extra == "补记" then kind = "BULKEND" end
+        if kind == "BULKEND" or (isBulk and kind == "EXPIRED") then          -- 这一批下架了（卖了多少不知道）：不算卖出也不算流拍
+            for _, r in ipairs(posts[name] or {}) do if r.status == "open" then r.status, r.ended = "bulk", t break end end
+        elseif kind == "BUY" then
             local key = id .. ":" .. suffix
             lots[key] = lots[key] or {}
             table.insert(lots[key], { t = t, unit = total / math.max(1, qty), left = qty, name = name, ab = (extra == "ab") or nil })
@@ -4914,7 +5116,7 @@ function Ledger.Build()
             local row = { name = name, item_id = id, suffix_id = suffix, qty = qty, price = total, cost = cost, posted = t, status = "open", ab = abLot,
                           durIdx = tonumber(string.match(extra or "", "dur=(%d+)")) or 2,
                           dep = tonumber(string.match(extra or "", "dep=(%d+)")) or 0,
-                          re = tonumber(string.match(extra or "", "re=(%d+)")) or 0,
+                          re = tonumber(string.match(extra or "", "re=([%d%.]+)")) or 0,
                           dur = Ledger.DurHours(tonumber(string.match(extra or "", "dur=(%d+)")) or 2) }      -- 挂了多少小时到期
             posts[name] = posts[name] or {}
             table.insert(posts[name], row)
@@ -5063,9 +5265,23 @@ function Ledger.Build()
         if pa ~= pb then return pa < pb end
         return (a.sold or a.posted or 0) > (b.sold or b.posted or 0)
     end)
-    ledgerRows = out
+    ledgerRows = Ledger.View(out)
     Ledger.rows = out
     return sum
+end
+
+-- 页面上只显示还要管的（没挂的、自用的、在售的、去向不明的）和最近一天了结的（最多 40 笔）；统计和计算仍用全部记录
+Ledger.SHOW = { hours = 24, max = 40, keep = { held = true, used = true, open = true, unknown = true } }
+function Ledger.View(rows)
+    local out, n, since = {}, 0, time() - Ledger.SHOW.hours * 3600
+    for _, r in ipairs(rows) do
+        if Ledger.SHOW.keep[r.status] then
+            out[#out + 1] = r
+        elseif n < Ledger.SHOW.max and (r.sold or r.ended or r.posted or 0) >= since then
+            out[#out + 1] = r; n = n + 1
+        end
+    end
+    return out
 end
 
 -- 经营总览：把账本看成一个小商户的账。存货按买入成本算（不按挂牌价，没卖出去的不算赚到）。
@@ -5110,6 +5326,8 @@ function Ledger.Stats()
             S.depHeld = S.depHeld + (r.dep or 0)
             if r.cost then S.listedCost = S.listedCost + r.cost else S.listedNoCost = S.listedNoCost + 1 end
             floorOf(r)
+        elseif r.status == "bulk" then
+            S.bulkN, S.bulkAsk = (S.bulkN or 0) + 1, (S.bulkAsk or 0) + (r.price or 0)
         elseif r.status == "unknown" then
             S.unkN, S.unkAsk, S.unkCost = S.unkN + 1, S.unkAsk + (r.price or 0), S.unkCost + (r.cost or 0)
         elseif r.status == "held" then
@@ -5156,6 +5374,12 @@ function Ledger.Stats()
     S.assets = S.cash + S.stock + S.depHeld + S.transit
     S.ifSold = S.cash + math.floor(S.listedAsk * (1 - AH_CUT)) + S.depHeld + S.transit      -- 没挂出去的货没有挂牌价，不计
     S.flow = { S.back[1] - S.buy[1] - S.depLost[1], S.back[2] - S.buy[2] - S.depLost[2] }
+    S.gave, S.bulkBuy = 0, 0                                        -- 你转给别人的现金（/fq gave 记的）；大宗货一共买了多少
+    for _, x in ipairs(ForeverQuantDB.gave or {}) do S.gave = S.gave + (x.c or 0) end
+    for _, line in ipairs((ForeverQuantDB and ForeverQuantDB.ledger) or {}) do
+        local kind, total, name = string.match(line, "^%d+|(%u+)|%d+|%-?%d+|%d+|(%d+)|([^|]*)")
+        if kind == "BUY" and Ledger.bulk and Ledger.bulk[name] then S.bulkBuy = S.bulkBuy + tonumber(total) end
+    end
     -- 倒卖这门生意真正的成绩：卖出的净赚，减掉赔掉的押金。自用的货不算亏也不算赚，单列出来
     S.result = { S.profit[1] - S.depLost[1], S.profit[2] - S.depLost[2] }
     return S
@@ -5196,6 +5420,13 @@ function Ledger.BizRows()
     row("流拍 / 撤单赔掉的押金", "-" .. SilverText(S.depLost[1]), "-" .. SilverText(S.depLost[2]))
     row("垫着没退的押金", "", "-" .. SilverText(S.depHeld), "在售的货的押金，现在不在你手里")
     row("净现金流", Signed(S.flow[1]), Signed(S.flow[2] - S.depHeld), "累计这个数 ≈ 你的现金比开始倒卖时多了多少（还没取的信、修理学技能等别的收支不在内）")
+    if (S.bulkN or 0) > 0 or S.bulkBuy > 0 then
+        row("其中大宗货", "", "-" .. SilverText(S.bulkBuy), string.format("大宗货的买入已经算在「买货花掉」里；卖出没有逐笔记录（%d 批下架，挂牌合计 %s），一分没算进「卖货收回」——所以净现金流偏低，偏低的就是大宗实际卖回来的钱",
+            S.bulkN or 0, SilverText(S.bulkAsk or 0)))
+    end
+    row("转给别人的现金", "", "-" .. SilverText(S.gave), "你自己记的：/fq gave 金数（记错了 /fq gave clear 重来）。不是倒卖的收支，只用来对账")
+    row("对账：现金应该有", "", SilverText(math.max(0, S.flow[2] - S.depHeld - S.gave)), string.format("净现金流 - 转给别人的。实际现金 %s，差 %s：差的是开始时的本金、大宗卖回来的钱、还没取的信，减去修理学技能等别的花销",
+        SilverText(S.cash), Signed(S.cash - (S.flow[2] - S.depHeld - S.gave))))
     head("经营")
     row("已实现净赚", Signed(S.profit[1]), Signed(S.profit[2]), "卖出到手 - 买入成本；只算有买入记录的")
     row("赔掉的押金", "-" .. SilverText(S.depLost[1]), "-" .. SilverText(S.depLost[2]))
@@ -5282,19 +5513,37 @@ ForeverQuantModes.BlueToggle = function(which)
     end
     if frame:IsShown() then Refresh() end
 end
--- 「鬼子进村」：绿装三个 + 蓝装三个自动开关一起开（只开不关）
+-- 「鬼子进村」：所有自动开关一起开——绿装三个、蓝装三个、大宗、自动取信。全都开着的时候再点一次 = 全部关掉。
+ForeverQuantModes.AllOn = function()
+    local M, W = ForeverQuantModes, ForeverQuantWalk
+    if not (M.scanning() and M.sniping() and M.pressing() and Trade.blue.scan and Trade.blue.buy and Trade.blue.post) then return false end
+    if ForeverQuantGoods and not ForeverQuantGoods.On() then return false end
+    if W and W.Ready() and not M.walking() then return false end          -- 路线没录的不算数，否则永远"没全开"
+    return true
+end
 ForeverQuantModes.All = function()
-    local M = ForeverQuantModes
+    local M, W = ForeverQuantModes, ForeverQuantWalk
     if InCombatLockdown and InCombatLockdown() then print("|cff55ccffFQ|r 战斗中不能改按键") return end
-    local on = true
+    -- 全开着 -> 关。上一次是用它打开的、现在还有开着的 -> 也是关（哪怕中间有一个开关没开成，再点一次也得能全关）。
+    local any = M.scanning() or M.sniping() or M.pressing() or Trade.blue.scan or Trade.blue.buy or Trade.blue.post
+        or (ForeverQuantGoods and ForeverQuantGoods.On()) or M.walking()
+    local on = not (M.AllOn() or (M.allFlag and any))
+    M.allFlag = on
     if (M.scanning() and true or false) ~= on then M.autoBtn:GetScript("OnClick")(M.autoBtn) end
     if (M.sniping() and true or false) ~= on then M.Snipe() end
     if (M.pressing() and true or false) ~= on then M.Press() end
     for _, w in ipairs({ "scan", "buy", "post" }) do
         if (Trade.blue[w] and true or false) ~= on then M.BlueToggle(w) end
     end
-    if ForeverQuantGoods and not ForeverQuantGoods.On() then ForeverQuantGoods.Toggle() end
-    print("|cff55ccffFQ|r |cffff8000鬼子进村|r：" .. "绿装、蓝装的扫货 / 买入 / 上架，加上大宗捡漏，全部打开。")
+    if ForeverQuantGoods and (ForeverQuantGoods.On() and true or false) ~= on then ForeverQuantGoods.Toggle() end
+    local noRoute = W and not W.Ready()
+    if W and not noRoute and M.walking() ~= on then W.Slash(on and "on" or "off") end
+    if on then
+        print("|cff55ccffFQ|r |cffff8000鬼子进村|r：绿装、蓝装的扫货 / 买入 / 上架，大宗，自动取信，全部打开。再点一次全部关掉。"
+            .. (noRoute and "（自动取信没开：路线还没录，/fq walk rec）" or ""))
+    else
+        print("|cff55ccffFQ|r |cffff8000鬼子进村|r：所有自动开关全部关掉。正在走的取信那一趟会走完；已经挂出去的拍卖不动。")
+    end
     if frame:IsShown() then Refresh() end
 end
 ForeverQuantModes.sweeping = function() return not (ForeverQuantDB and ForeverQuantDB.trade and ForeverQuantDB.trade.sweepUnder == false) end      -- 没设过 = 开
@@ -5400,6 +5649,8 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
     local cmd, arg = string.match(string.lower(msg or ""), "^(%a*)%s*(%d*)")
     if cmd == "snipe" then
         Trade.Toggle(string.match(string.lower(msg or ""), "^%a+%s+(%a+)"))
+    elseif cmd == "walk" then                               -- /fq walk …… 自己走去信箱取信（见 Scan.lua 末尾）
+        ForeverQuantWalk.Slash(string.match(msg or "", "^%a+%s+(.*)$") or "")
     elseif cmd == "reprice" then                            -- /fq reprice 物品ID 件数 新价(银)   例：/fq reprice 9809 3 115；/fq reprice auto = 标高的全撤下来改价
         local id, n, silver = string.match(msg or "", "^%a+%s+(%d+)%s+(%d+)%s+(%d+)")
         if string.match(string.lower(msg or ""), "^%a+%s+low") then
@@ -5424,6 +5675,49 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         ForeverQuantScan.Start()
     elseif cmd == "stop" then
         ForeverQuantScan.Stop()
+    elseif cmd == "autoall" then                            -- 登录后第一次开拍卖行自动「鬼子进村」：/fq autoall on | off
+        local sub = string.match(string.lower(msg or ""), "^%a+%s+(%a+)")
+        if sub == "on" or sub == "off" then ForeverQuantDB.noAutoAll = (sub == "off") or nil end
+        print("|cff55ccffFQ|r 登录 / 重载后第一次打开拍卖行时自动「鬼子进村」：" .. (ForeverQuantDB.noAutoAll and "关" or "开") .. "。/fq autoall on | off")
+    elseif cmd == "gave" then                               -- 记一笔转给别人的现金（对账用）：/fq gave 金数 · /fq gave clear
+        local sub = string.match(string.lower(msg or ""), "^%a+%s+(%S+)")
+        ForeverQuantDB.gave = ForeverQuantDB.gave or {}
+        if sub == "clear" then ForeverQuantDB.gave = {}
+        elseif tonumber(sub) then table.insert(ForeverQuantDB.gave, { t = time(), c = math.floor(tonumber(sub) * 10000) }) end
+        local sum = 0
+        for _, x in ipairs(ForeverQuantDB.gave) do sum = sum + x.c end
+        print(string.format("|cff55ccffFQ|r 转给别人的现金：共 %d 笔 %s。/fq gave 金数 记一笔，/fq gave clear 清空。在「经营总览」的现金流里对账用。", #ForeverQuantDB.gave, SilverText(sum)))
+    elseif cmd == "dur" then                                -- 绿装挂多久：/fq dur 2 | 8
+        local sub = string.match(msg or "", "^%a+%s+(%d+)")
+        if sub == "2" then ForeverQuantDB.postDur = nil elseif sub == "8" then ForeverQuantDB.postDur = 2 end
+        print("|cff55ccffFQ|r 绿装上架时长：" .. (ForeverQuantTrade.PostDur({}) == 1 and "2 小时（流拍的靠自动取信拿回来按新行情重挂）" or "8 小时"
+            .. ((ForeverQuantDB.postDur ~= 2) and "（自动取信没开，暂时退回 8 小时）" or "")) .. "；蓝装一律 8 小时。/fq dur 2 | 8")
+    elseif cmd == "dep" then                                -- 背包里的货挂三档时长各要多少保证金（只算不挂）
+        local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
+        local getSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+        local n = 0
+        ForeverQuantDB.depProbe = {}
+        for bag = 0, 4 do
+            for slot = 1, (getSlots(bag) or 0) do
+                local link = n < 5 and getLink(bag, slot)
+                if link then
+                    local d = {}
+                    for dur = 1, 3 do
+                        local ok, v = pcall(function() return C_AuctionHouse.CalculateItemDeposit(ItemLocation:CreateFromBagAndSlot(bag, slot), dur, 1) end)
+                        d[dur] = ok and tonumber(v) or -1
+                    end
+                    if d[2] > 0 then
+                        n = n + 1
+                        local nm = string.match(link, "%[(.-)%]") or "?"
+                        ForeverQuantDB.depProbe[n] = nm .. " " .. d[1] .. " " .. d[2] .. " " .. d[3]
+                        print(string.format("|cff55ccffFQ|r 保证金 %s：%d / %d / %d 铜", nm, d[1], d[2], d[3]))
+                    end
+                end
+            end
+        end
+        if n == 0 then print("|cff55ccffFQ|r 背包里没有算得出保证金的货（要开着拍卖行）。") end
+    elseif cmd == "under" then                              -- 被压价的撤下来重挂：看状态 / 开关
+        ForeverQuantTrade.UnderReport(string.match(string.lower(msg or ""), "^%a+%s+(%S+)"))
     elseif cmd == "guard" then                              -- 保护性收货：看状态 / 开关 / 改每天的总额
         ForeverQuantTrade.GuardReport(string.match(string.lower(msg or ""), "^%a+%s+(%S+)"))
     elseif cmd == "new" then                                -- 进过货还没卖出过的要不要接着买：/fq new on 接着买，/fq new off 不买（默认）

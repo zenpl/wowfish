@@ -150,8 +150,27 @@ class GoodsTest(unittest.TestCase):
         self.assertTrue(self.g.G.Wanted())
         self.L.execute("G.Act(); BAG[4338] = 0; Tick()")
         self.assertEqual(self.calls()[-1], "post 40 @559 dur2")
-        self.assertEqual(len(list(lots.values())), 0)
         self.assertTrue(any("已上架" in s for s in self.g.SAID.values()))
+        self.assertEqual((len(list(lots.values())), bool(lots[1].listed)), (1, True))      # 挂出去了还留在名单上，等结果
+        self.L.execute("Tick() Tick()")
+        self.assertFalse(self.g.G.Wanted())                      # 货在拍卖行：不会再挂一遍
+
+    def test_expired_lot_comes_back_and_is_relisted(self):
+        """挂出去的到期退回来：全数回来的按行情接着挂；只回来一部分的，其余算卖掉，剩下的接着挂；一件没回来的算卖完。"""
+        self.buy()
+        lots = self.g.ForeverQuantDB.goods.lots
+        self.L.execute("BAG[4338] = 40; Tick(); G.Act(); BAG[4338] = 0; Tick()")
+        self.L.execute("NOW = NOW + 8 * 3600 + 1800; G.settledAt = nil; Tick()")
+        self.assertEqual(len(list(lots.values())), 1)            # 到期不到一小时：先不下结论（信可能还没取）
+        self.L.execute("BAG[4338] = 15; NOW = NOW + 3600; G.settledAt = nil; Tick(); NOW = NOW + 90; G.settledAt = nil; Tick()")
+        self.assertEqual((lots[1].qty, lots[1].cost, lots[1].listed), (15, 3000, None))
+        self.assertTrue(any("退回来 15 件" in s for s in self.g.SAID.values()))
+        self.L.execute("ForeverQuantDB.waveLast = { [4338] = { t = NOW, min = 400 } }; Tick()")
+        self.assertTrue(self.g.G.Wanted())                       # 行情 4 银、成本 2 银：到卖点，接着挂剩下的 15 件
+        self.L.execute("G.Act(); BAG[4338] = 0; Tick()")
+        self.assertEqual(self.calls()[-1], "post 15 @399 dur2")
+        self.L.execute("NOW = NOW + 10 * 3600; G.settledAt = nil; Tick(); NOW = NOW + 90; G.settledAt = nil; Tick()")
+        self.assertEqual(len(list(lots.values())), 0)            # 这回一件没退回来：卖完了
 
     def test_own_stock_in_bags_is_not_posted(self):
         """背包里原来就有 25 件自己的魔纹布：买的 40 件没取回来之前不挂；取回来后只挂 40 件。"""
@@ -299,14 +318,53 @@ class GoodsTest(unittest.TestCase):
         self.assertEqual((p.qty, p.sell), (10, 5000))
         self.assertIn("自己挂的", self.sweep("{ {price=4000, qty=10, own=10}, {price=5100, qty=30} }")[1])
 
+    HOLD_ORE = """G.Toggle(); G.Typical = function() return 1035 end; MONEY = 5000000
+            ForeverQuantDB.goods.lots[1] = { id = 11370, name = "黑铁矿石", qty = 235, cost = 220900, sell = 0, t = NOW - 40000, base = 0 }
+            BAG[11370] = 235"""
+
+    def test_add_to_a_held_lot_only_when_the_add_is_a_good_trade(self):
+        """手里压着 235 件黑铁矿石（成本 9 银 40），上面 8 银 99 是厚价位。加仓和没货时的买断同一套门槛，另加：合起来不亏、不超单次上限、不在跌。"""
+        self.L.execute(self.HOLD_ORE)
+        self.consider("{ {price=700, qty=100}, {price=899, qty=300} }", item=11370)
+        self.assertIn("赚不到三成", self.g.G.lastWhy[11370])                                   # 7 银收、8 银 98 挂：新买的只赚两成，不加
+        self.consider("{ {price=500, qty=30}, {price=899, qty=300} }", item=11370)
+        self.assertIn("合起来是亏的", self.g.G.lastWhy[11370])                                 # 新买的很赚，但量太少，连手里的一起挂还是亏：不加
+        self.L.execute("ForeverQuantDB.goods.perBuy = 300000")
+        self.consider("{ {price=500, qty=200}, {price=899, qty=300} }", item=11370)
+        self.assertIn("超过单次上限", self.g.G.lastWhy[11370])                                 # 这一种货合计要压 32 金，超过上限 30 金：不加
+        self.assertEqual(len(list(self.g.G.queue.values())), 0)
+        self.L.execute("ForeverQuantDB.goods.perBuy = 400000")
+        self.consider("{ {price=500, qty=200}, {price=899, qty=300} }", item=11370)
+        q = self.g.G.queue[1]
+        self.assertEqual((q.qty, q.cost, q.sell, q.support), (200, 100000, 898, True))
+        self.L.execute("Tick() Press() Fire('COMMODITY_PRICE_UPDATED', 200, 100000) G.Act() MONEY = MONEY - 100000 Fire('COMMODITY_PURCHASE_SUCCEEDED')")
+        lot = self.g.ForeverQuantDB.goods.lots[1]
+        self.assertEqual((len(list(self.g.ForeverQuantDB.goods.lots.values())), lot.qty, lot.cost, lot.sell), (1, 435, 320900, 898))
+        self.L.execute("Tick() Tick()")
+        self.assertFalse(self.g.G.Wanted())                                                    # 新买的还在信箱：不挂
+        self.L.execute("BAG[11370] = 435; ForeverQuantDB.waveLast = { [11370] = { t = NOW, min = 899 } }; Tick(); G.Act()")
+        self.assertEqual(self.calls()[-1], "post 435 @898 dur2")                               # 整批一起挂在厚价位下面
+        self.consider("{ {price=400, qty=500}, {price=899, qty=300} }", item=11370)
+        self.assertEqual(len(list(self.g.G.queue.values())), 0)                                # 挂着的时候、两小时内不再加
+
+    def test_no_thin_margin_add_up_to_a_higher_wall(self):
+        """2026-11-19 黑铁矿石的实况：7 银 ×7、8 银 99 ×142、10 银 ×69。连 8 银 99 那段一起收、整批挂 9 银 99，合起来能赚 3%，
+        但新买的只赚 5%，玩家否了（风险太高）：不做。价格在跌的时候更不加。"""
+        self.L.execute(self.HOLD_ORE)
+        self.consider("{ {price=700, qty=7}, {price=899, qty=142}, {price=1000, qty=69} }", item=11370)
+        self.assertEqual(len(list(self.g.G.queue.values())), 0)
+        self.assertIn("护盘", self.g.G.lastWhy[11370])
+        self.L.execute("G.Falling = function() return true end")
+        self.consider("{ {price=500, qty=200}, {price=899, qty=300} }", item=11370)
+        self.assertEqual(len(list(self.g.G.queue.values())), 0)
+        self.assertIn("在跌", self.g.G.lastWhy[11370])
+
     def test_listed_stock_counts_toward_the_cap(self):
         self.buy()
         self.L.execute("BAG[4338] = 40; Tick(); G.Act(); BAG[4338] = 0; Tick()")
         self.assertEqual(self.g.G.Held(), 8000)                                                # 挂出去了还没卖：照样算压货
-        self.L.execute("G.Listed(4338, 10)")                                                   # 扫描看到自己只剩 10 件挂着
-        self.assertEqual(self.g.G.Held(), 2000)
-        self.L.execute("NOW = NOW + 9 * 3600")
-        self.assertEqual(self.g.G.Held(), 0)                                                   # 八小时到期
+        self.L.execute("NOW = NOW + 9 * 3600 + 600; G.settledAt = nil; Tick(); NOW = NOW + 90; G.settledAt = nil; Tick()")
+        self.assertEqual(self.g.G.Held(), 0)                                                   # 到期一小时后没退回来：卖掉了，不再算压货
 
     def test_looks_up_the_item_before_asking_for_a_quote(self):
         """2026-11-17 实测：不先单独查这件货，报价一直不回来。买之前先查，并拿最新的挂单核一遍。"""
@@ -353,11 +411,13 @@ class GoodsTest(unittest.TestCase):
         self.assertTrue(any("还不到卖点" in s for s in self.g.SAID.values()))
 
     def test_sell_point_depends_on_our_cost_and_how_long_we_held(self):
-        """买入均价 2 银。行情 2 银 60 铜：现在挂赚 23%，刚买时要 30% -> 捂着；捂 12 小时后只要 20% -> 挂；行情涨了按高的挂。"""
+        """买入均价 2 银。行情 2 银 60 铜：现在挂赚 23%，刚买时要 30% -> 捂着；捂 12 小时还要 28% -> 接着捂；捂满 3 天只要 20% -> 挂；行情涨了按高的挂。"""
         self.buy()
         self.L.execute("BAG[4338] = 40; ForeverQuantDB.waveLast = { [4338] = { t = NOW, min = 261 } }; Tick() Tick()")
         self.assertFalse(self.g.G.Wanted())
-        self.L.execute("NOW = NOW + 12 * 3600; ForeverQuantDB.waveLast[4338].t = NOW; Tick()")
+        self.L.execute("NOW = NOW + 12 * 3600; ForeverQuantDB.waveLast[4338].t = NOW; Tick() Tick()")
+        self.assertFalse(self.g.G.Wanted())                                     # 大宗不轻易降价：12 小时还不放
+        self.L.execute("NOW = NOW + 61 * 3600; ForeverQuantDB.waveLast[4338].t = NOW; Tick()")
         self.assertTrue(self.g.G.Wanted())
         self.L.execute("G.Act()")
         self.assertEqual(self.calls()[-1], "post 40 @260 dur2")
@@ -366,7 +426,7 @@ class GoodsTest(unittest.TestCase):
         self.assertEqual(self.calls()[-1], "post 40 @799 dur2")                 # 行情比计划的 5 银 59 铜高：按高的挂
         self.setUp(); self.buy()
         self.L.execute("BAG[4338] = 40; NOW = NOW + 60 * 3600; ForeverQuantDB.waveLast = { [4338] = { t = NOW, min = 215 } }; Tick() Tick()")
-        self.assertFalse(self.g.G.Wanted())                                     # 捂了 60 小时：214 铜扣抽成只赚 1.5%，不到 5%，还是不卖
+        self.assertFalse(self.g.G.Wanted())                                     # 捂了 60 小时：214 铜扣抽成只赚 1.5%，远不到要求，还是不卖
         self.L.execute("ForeverQuantDB.waveLast[4338] = { t = NOW, min = 400, other = 300 }; Tick(); G.Act()")
         self.assertEqual(self.calls()[-1], "post 40 @299 dur2")                 # 知道哪些是别人的：压别人的最低价，不压自己
         self.setUp(); self.buy()

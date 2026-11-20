@@ -238,6 +238,7 @@ def cmd_gear(cfg, db, a):
     rule = specrule.load(cfg, cfg.get("gear_rule"))        # 谁想要什么属性：换成按天赋的权重（见 quant/specrule.py）
     if rule:
         cands = gear.find_by_rule(rows, cfg["strategy"], rule, sold, max_price=cfg["capital"]["max_per_trade"], prem=prem)
+        rm = None
         try:                                   # 拿我们自己的成交校准：难卖的降级、目标价不超过自己的卖出价、利润按"最后能落袋多少"算
             rm, rown, _, _ = real.build(db, rule)
             n0, s3 = len(cands), sum(c.stars >= 3 for c in cands)
@@ -294,6 +295,11 @@ def cmd_gear(cfg, db, a):
             stats=rule.get("suffix_stats") or {})
     if rule_export:
         rule_export["ver"] = export_lua.rule_version(rule)
+        # 实测指数（×100）：我们自己挂过 MIN_CELL 次以上的那些"类型 + 后缀"。插件扫货时拿它当成交验证（见 Core.lua 的 LiveCompute）
+        try:
+            rule_export["sell"] = real.sell_table(rm, rule)
+        except Exception:
+            pass
         labels = set(rule.get("suffix_stats") or {})
         for k in rule_export["hot"]:
             sv = {l: gear.suffix_value(rule, k, l) for l in labels}
@@ -409,6 +415,8 @@ def _blue(cfg, db, snap):
             sv = gear.find_saved_variables(cfg)
             tips = bluemod.read_tips(sv) if sv else {}
             b["guide"], b["need"] = _blue_guide(cfg, tips, gdb)
+            if not b["need"]:                              # 2026-11-18 那次导出就是这样：没有需求指数，所有蓝武都掉了一两档，买入线全压低了
+                print("注意：蓝武的需求指数没算出来（面板提示文字或天赋权重没读到），这次所有蓝武的档位都会偏低。")
         return b
     except Exception as e:
         print(f"蓝色武器分析跳过：{e}")
@@ -524,6 +532,13 @@ def cmd_watch(cfg, db, a):
         print("\n已更新插件里的监控数据，游戏里 /reload 后生效。")
 
 
+def _stale(path, hours):
+    try:
+        return time.time() - path.stat().st_mtime > hours * 3600
+    except OSError:
+        return True
+
+
 def cmd_auto(cfg, db, a):
     """一直开着：游戏里扫描并存盘后，自动拉行情、分析、写回插件。"""
     path = gear.find_saved_variables(cfg)
@@ -534,6 +549,7 @@ def cmd_auto(cfg, db, a):
     print(f"[{time.strftime('%H:%M:%S')}] 自动分析已启动，盯着 {path.name}。游戏里扫描并存盘后这里会自动跑。Ctrl+C 退出。", flush=True)
     mtime = path.stat().st_mtime
     next_wave = next_news = 0
+    next_full = time.time() + 120
     try:
         while True:
             time.sleep(2)
@@ -580,10 +596,15 @@ def cmd_auto(cfg, db, a):
                     print(f"[{time.strftime('%H:%M:%S')}] 记账：存盘文件里的流水没并进来：{e}", flush=True)
                 gear.import_scans(db, gear.parse_scans(gear.parse_log(text)))
             latest = (gear.latest_scans(db, 1) or [{"scanned_at": 0}])[0]["scanned_at"]
-            if latest <= seen:
+            # 没有新的全量扫描也要定期重算：蓝武的参照价、档位、买入线只在这里更新。平时只做快扫、不做全量扫描，
+            # 结果 2026-11-18 到 11-19 这份数据 28 小时没动（行情涨了的蓝武一直按旧价卡着）。
+            stale = time.time() >= next_full and _stale(bluemod.CACHE, 6)
+            if time.time() >= next_full:
+                next_full = time.time() + 600
+            if latest <= seen and not stale:
                 continue                                      # 没有新的全量扫描（像素通道送来的和存盘里的都算）
+            print(f"\n[{time.strftime('%H:%M:%S')}] " + (f"发现新扫描（{_ts(latest)}）" if latest > seen else "蓝武参照价超过 6 小时没更新") + "，开始分析……", flush=True)
             seen = latest
-            print(f"\n[{time.strftime('%H:%M:%S')}] 发现新扫描（{_ts(latest)}），开始分析……", flush=True)
             try:
                 cfg = config.load()                           # 每次重读配置，改了规则不用重启
                 print(collector.collect(cfg, db)[1])

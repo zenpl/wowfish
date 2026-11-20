@@ -190,7 +190,7 @@ h = hot("强盗之刚硬护肩"); D(h, L.table_from([])); check("强盗词缀、
 h = hot("强盗之刚硬护肩"); D(h, L.table_from([5400])); check("强盗、唯一一件同款挂得更高：提价但不越过它", 5000 < h.post < 5400)
 h = hot("强盗之刚硬护肩"); D(h, L.table_from([4000, 4200])); check("强盗、有人压在下面：不提，照旧贴着最低的挂", h.post < 4000)
 h = hot("野熊之刚硬护肩"); D(h, L.table_from([])); check("别的词缀不提", h.post == 5000)
-h = hot("强盗之刚硬护肩", 1); D(h, L.table_from([])); check("流拍过的强盗不提，照样打折", h.post == 4500)
+h = hot("强盗之刚硬护肩", 1); D(h, L.table_from([])); check("流拍过的强盗不提，照样打折", h.post == 4200)
 M = lambda target, *ps: g.ForeverQuantPricing.Mistakes(L.table_from(dict(name="x", item_id=101, cost=1000, target=target)), L.table_from(list(ps)))
 check("一件 20s、后面三件 60s 起：标错的压价单，买 1 件，参照 60s", M(5000, 2000, 6000, 6200, 6500) == (1, 6000))
 check("两件 20s 上下、后面都 60s 起：买 2 件", M(5000, 2000, 2200, 6000, 6200) == (2, 6000))
@@ -202,10 +202,10 @@ check("转手赚不到 15s 的不买", (M(3000, 1400, 3000, 3100) or 0) in (0, (
 def rehold(cost, last, n, iid=101): return L.table_from(dict(name="x", item_id=iid, cost=cost, target=last, relist=n))
 g.SELL = L.table_from({101: 300})
 L.execute("C_Item.GetItemInfo = function(id) return '物品' .. id, nil, QUALITY[id] or 1, 20, 15, nil, nil, nil, nil, nil, SELL[id] or 0 end")
-h = rehold(1500, 6000, 1); D(h, L.table_from([])); check("流拍一次、没有同款：比上次的 60s 降一成挂 54s", h.post == 5400)
-h = rehold(1500, 6000, 2); D(h, L.table_from([9000])); check("流拍两次、只有一件同款挂得更贵：不往上抬，降到 48s", h.post == 4800)
+h = rehold(1500, 6000, 1); D(h, L.table_from([])); check("流拍一次、没有同款：比上次的 60s 降 15% 挂 51s", h.post == 5100)
+h = rehold(1500, 6000, 2); D(h, L.table_from([9000])); check("流拍两次、只有一件同款挂得更贵：不往上抬，降到 43s", h.post == 4300)
 h = rehold(1500, 6000, 1); D(h, L.table_from([5000, 5200, 5500])); check("流拍后同款有三件 50s 起：跟市场，挂 48s", h.post == 4800)
-h = rehold(1500, 2000, 4); D(h, L.table_from([])); check("逐步打折不守成本：成本 15s 的货第四次降到 13s 照挂", h.post == 1300 and not h.vendor)
+h = rehold(1500, 2000, 4); D(h, L.table_from([])); check("逐步打折不守成本：成本 15s 的货第四次降到 10s 照挂", h.post == 1000 and not h.vendor)
 h = rehold(1500, 400, 3); D(h, L.table_from([])); check("降到拍卖行到手不如卖店（商店收 3s）：不再上架，标成该卖店", h.vendor and h.fail >= 2 and h.post is None)
 g.ForeverQuantDB.ledger = L.table_from([f"{T}|BUY|101|0|1|1500|x|", f"{T+9}|VENDOR|101|0|1|300|x|"])
 S = Lg.Stats()
@@ -235,7 +235,7 @@ check("流拍放回的带流拍次数（重挂会打折）", all((h.relist or 0)
 check("再检查一遍不会重复放", Lg.BagCheck() == 0 and len(list(g.ForeverQuantDB.holdings.values())) == 3)
 g.ForeverQuantDB.durHours = None
 Lg.LearnDur(2, now - 3600, 7 * 3600 - 60)
-check("从剩余时间学到这一档是 8 小时", Lg.DurHours(2) == 8 and Lg.DurHours(3) == 48)
+check("从剩余时间学到这一档是 8 小时", Lg.DurHours(2) == 8 and Lg.DurHours(3) == 24 and Lg.DurHours(1) == 2)
 g.ForeverQuantDB.durHours = None
 g.ForeverQuantDB.ledger, g.ForeverQuantDB.holdings, g.ForeverQuantDB.known = SAVE
 L.execute("ForeverQuantLedger.BagNames = ALL_IN_HAND")
@@ -343,6 +343,9 @@ Tr.stockAt = None
 check("手里已有 2 件、一天没卖出 2 件：囤够了，不再买", g.ForeverQuantVerdict(gop("走得慢的")) == "full")
 check("手里有 2 件但一天卖出过 2 件：走得快，照买", g.ForeverQuantVerdict(gop("走得快的")) == "buy")
 check("手里没有的：照买", g.ForeverQuantVerdict(gop("新货")) == "buy")
+g.ForeverQuantDB.holdings = L.table(); Tr.stockAt = None
+check("手里只有 1 件、最近一天一件没卖出：也不再买第二件", g.ForeverQuantVerdict(gop("走得慢的")) == "full")
+g.ForeverQuantDB.holdings = L.table_from([L.table_from(dict(item_id=7, name="走得慢的", cost=1000, target=5000))]); Tr.stockAt = None
 w = gop("走得慢的"); w.marked, w.wantGap = "want", 0
 check("标过「要」的也受这条限制（不会自己越买越多）", g.ForeverQuantVerdict(w) == "full")
 g.ForeverQuantDB.ledger, g.ForeverQuantDB.holdings = SAVE7
@@ -386,15 +389,15 @@ g.ForeverQuantDB.ledger = L.table_from([f"{now-9000}|BUY|8|0|1|1000|卖出过的
                                         f"{now-6000}|BUY|9|0|1|1000|挂着没卖|", f"{now-5000}|POST|9|0|1|5000|挂着没卖|dep=1,dur=2"])
 g.ForeverQuantDB.holdings = L.table_from([L.table_from({"name": "刚买还没挂"})])
 Tr.stockAt = None
-check("挂着还没卖出过的：不再加仓", g.ForeverQuantVerdict(gop("挂着没卖")) == "new")
-check("刚买进、还在手里没挂的：不再加仓", g.ForeverQuantVerdict(gop("刚买还没挂")) == "new")
+check("挂着还没卖出过的：不再加仓（手里有 1 件、一天没卖出，先按「囤够了」拦下）", g.ForeverQuantVerdict(gop("挂着没卖")) == "full")
+check("刚买进、还在手里没挂的：不再加仓", g.ForeverQuantVerdict(gop("刚买还没挂")) == "full")
 check("卖出过的货不受影响", g.ForeverQuantVerdict(gop("卖出过的")) == "buy")
 w = gop("挂着没卖"); w.marked, w.wantGap = "want", 0
-check("你亲手标「要」的：照买", g.ForeverQuantVerdict(w) == "buy")
+check("你亲手标「要」的：手里那件没卖掉之前也不买第二件", g.ForeverQuantVerdict(w) == "full")
 lowgap = gop("挂着没卖"); lowgap.target_unit_price = 1100
 check("本来就不买的：照旧显示原来的结论", g.ForeverQuantVerdict(lowgap) != "new")
 g.ForeverQuantDB.buyNew = True; Tr.stockAt = None
-check("/fq new on：没卖出过的也接着买", g.ForeverQuantVerdict(gop("挂着没卖")) == "buy")
+check("/fq new on：手里那件没卖掉之前仍然不买第二件", g.ForeverQuantVerdict(gop("挂着没卖")) == "full")
 g.ForeverQuantDB.holdings = L.table()
 # ---- 保护性收货
 def sold_then_open(name, n_sold, opens):
@@ -424,7 +427,73 @@ gd = gop("挂着三件"); gd.guard, gd.marked, gd.max_unit_price, gd.target_unit
 check("保护性收货的候选：手里已有三件也照买（不受「囤够了」限制）", g.ForeverQuantVerdict(gd) == "buy")
 gd.marked = "no"
 check("你标过「不要」的：不收", g.ForeverQuantVerdict(gd) != "buy")
+g.ForeverQuantDB.guard = None
+e3 = L.table_from(dict(kn=L.table_from(dict(id=8, name="挂着三件", suffix=7, target=6000, buy=1500, stars=3, best=3, ilvl=30)), ikey=L.table()))
+Pl = g.ForeverQuantPool
+o3 = Pl.Judge(e3, L.table_from([1500, 6000, 6200, 6400]))
+check("压得特别狠（到我们挂价的四分之一）、手里还挂着三件：按保护性收货买，不被「囤够了」拦下；自己那三件不算别人的同款",
+      o3 is not None and o3.guard and g.ForeverQuantVerdict(o3) == "buy" and o3.target_unit_price == 6000)
+g.ForeverQuantDB.guard = None
+o4 = Pl.Judge(e3, L.table_from([1500, 1600, 1700, 1800, 6000, 6200, 6400]))
+check("别人有四件都挂得很低：是行情，不当保护性收货；普通候选又因为手里有货算囤够了，不买",
+      o4 is None or (not o4.guard and g.ForeverQuantVerdict(o4) != "buy"))
+# ---- 被压价的撤下来重挂
+def mine(aid, name, price, left_h):
+    return L.table_from(dict(auctionID=aid, itemLink=f"|cff1eff00|Hitem:8:0|h[{name}]|h|r", status=0, buyoutAmount=price, timeLeftSeconds=left_h * 3600,
+                             itemKey=L.table_from(dict(itemID=8))))
+SAVE_U = g.OWNED
+g.ForeverQuantDB.guard = None; g.ForeverQuantDB.under = None; Tr.cancelQ = L.table(); Tr.repriced = L.table()
+g.ForeverQuantDB.walk = L.table_from(dict(on=True))
+g.OWNED = L.table_from([mine(1, "挂着一件", 6000, 4), mine(2, "挂着三件", 6000, 7), mine(3, "挂着三件", 6200, 4.5), mine(4, "挂着三件", 6400, 1)])
+check("压得深到该买下来的：归保护性收货，不撤", Tr.UnderSee("挂着一件", 8, 4000) is False)
+check("浅压价、我们那件挂了 4 小时：撤下来", Tr.UnderSee("挂着一件", 8, 5500) is True and len(Tr.cancelQ) == 1 and Tr.cancelQ[1].price == 0 and Tr.cancelQ[1].ref == 5500)
+check("同一种货已经在排队：不重复撤", Tr.UnderSee("挂着一件", 8, 5400) is False)
+check("三件里只撤挂够 3 小时、又不是快到期的那件（刚挂 1 小时的、只剩 1 小时的不动）",
+      Tr.UnderSee("挂着三件", 8, 5800) is True and Tr.cancelQ[2].auctionID == 3)
+Tr.cancelQ = L.table()
+check("撤过一次的那张单不再撤", Tr.UnderSee("挂着一件", 8, 5500) is False)
+Tr.repriced = L.table()
+check("贴着对方价重挂不赚（扣手续费不到买入价 1.1 倍）：不撤", Tr.UnderSee("挂着一件", 8, 1100) is False)
+check("没被压（对方不比我们便宜）：不撤", Tr.UnderSee("挂着一件", 8, 6000) is False)
+g.ForeverQuantDB.walk.on = False
+check("自动取信没开：不撤（撤下来没人取）", Tr.UnderSee("挂着一件", 8, 5500) is False)
+g.ForeverQuantDB.walk.on = True; g.ForeverQuantDB.under.off = True
+check("/fq under off：不撤", Tr.UnderSee("挂着一件", 8, 5500) is False)
+g.ForeverQuantDB.under.off = None; g.ForeverQuantDB.under.n = 30
+check("一天撤满 30 件：不再撤", Tr.UnderSee("挂着一件", 8, 5500) is False)
+g.ForeverQuantDB.under = None; Tr.on = False
+check("「自动买入」没开：不撤", Tr.UnderSee("挂着一件", 8, 5500) is False)
+g.OWNED = SAVE_U; Tr.cancelQ = L.table(); Tr.repriced = L.table(); g.ForeverQuantDB.under = None; g.ForeverQuantDB.walk = None
 Tr.on = was_on; g.ForeverQuantDB.guard = None
+# ---- 「鬼子进村」：没全开就全开，全开着再点一次全关
+M = g.ForeverQuantModes
+L.execute("""
+GOODS_ON = false
+ForeverQuantGoods = { On = function() return GOODS_ON end, Toggle = function() GOODS_ON = not GOODS_ON end }
+ForeverQuantWalk = { Ready = function() local c = ForeverQuantDB.walk; return c ~= nil and c.path ~= nil end,
+    Slash = function(a) ForeverQuantDB.walk.on = (a == "on") end }
+""")
+try:
+    g.ForeverQuantDB.walk = L.table_from(dict(on=False, s=1, c=0, path=L.table_from([L.table_from(dict(x=0, y=0, f=0)), L.table_from(dict(x=5, y=0, f=0))])))
+    start = (bool(M.sniping()), bool(M.pressing()))
+    M.allFlag = None
+    if M.sniping(): M.Snipe()
+    if M.pressing(): M.Press()
+    M.All()
+    on_all = M.walking() and g.ForeverQuantGoods.On() and M.sniping() and M.pressing() and Tr.blue.scan and Tr.blue.buy and Tr.blue.post
+    M.All()
+    off_all = not (M.sniping() or M.pressing() or Tr.blue.scan or Tr.blue.buy or Tr.blue.post or g.ForeverQuantGoods.On() or M.walking())
+    check("鬼子进村：点一次全部打开（含大宗、自动取信），再点一次全部关掉", bool(on_all) and bool(off_all))
+    g.ForeverQuantDB.walk = L.table()
+    M.All()
+    check("路线没录时：其余照样全开，自动取信不开", bool(M.sniping() and g.ForeverQuantGoods.On()) and not M.walking())
+    M.All()
+    check("……再点一次照样全关", not (M.sniping() or M.pressing() or g.ForeverQuantGoods.On() or Tr.blue.buy))
+    if start[0] != bool(M.sniping()): M.Snipe()
+    if start[1] != bool(M.pressing()): M.Press()
+finally:
+    g.ForeverQuantDB.walk = None
+    L.execute("ForeverQuantGoods, ForeverQuantWalk = nil, nil")
 # ---- 上架先后：快货先挂
 def hist(name, tooks, flops=0):
     out = []
@@ -776,10 +845,26 @@ def cand(stars, buy, target, verified=True, **kw):
     return L.table_from(dict(dict(strategy="GEAR", stars=stars, verified=verified, max_unit_price=buy, target_unit_price=target), **kw))
 check("三星、已验证、差价 3 倍：买", V(cand(3, 2000, 6000)) == "buy")
 check("三星但差价只有 2 倍：犹豫，不自动买", V(cand(3, 3000, 6000)) == "hesitate")
+# 老主顾：卖出过 3 次以上、很少流拍的那件货，按自己的成交价算，1.6 倍就买，不看星级
+SAVE_L = g.ForeverQuantDB.ledger
+rows = []
+for k in range(3):
+    rows += [f"{T + k * 100}|POST|77|5|1|5000|强盗之测试护腕|dep=1", f"{T + k * 100 + 50}|SOLD|0|0|1|0|强盗之测试护腕|"]
+g.ForeverQuantDB.ledger = L.table_from(rows); Tr.stockAt = None; g.ForeverQuantLedger.Build()
+own, n = Tr.Fast("强盗之测试护腕")
+check("老主顾：卖出过 3 次，自己的成交价中位 50s", (own, n) == (5000, 3) and Tr.Fast("没卖过的货") is None)
+check("老主顾：一星、差价只有 1.7 倍也买（按自己的成交价）", V(cand(1, 2900, 9000, verified=False, name="强盗之测试护腕")) == "buy")
+check("老主顾：差价不到 1.6 倍不买", V(cand(1, 3300, 9000, verified=False, name="强盗之测试护腕")) != "buy")
+check("老主顾：同款印证后目标价被压到 40s，按它算就不够了", V(cand(1, 2900, 4000, verified=False, name="强盗之测试护腕", peer="weak")) != "buy")
+check("老主顾：单件超过 60s 的不走这条", V(cand(1, 6100, 20000, verified=False, name="强盗之测试护腕")) != "buy")
+check("不是老主顾的照旧：一星不买", V(cand(1, 2900, 9000, verified=False, name="别的货")) == "skip")
+g.ForeverQuantDB.ledger = SAVE_L; Tr.stockAt = None; g.ForeverQuantLedger.Build()
 check("二星、已验证、差价 5 倍：买", V(cand(2, 1200, 6000)) == "buy")
 check("二星、没验证、差价 5 倍：值得看，不自动买", V(cand(2, 1200, 6000, verified=False)) == "look")
 check("二星、已验证、差价 3 倍：买（起买线从 4 倍降到 3 倍）", V(cand(2, 2000, 6000)) == "buy")
 check("二星、差价 2.8 倍：不买", V(cand(2, 2000, 5600)) == "skip")
+check("实测明显好卖的类别：二星、差价 2.1 倍就买", V(cand(2, 2000, 4200, si=120)) == "buy" and V(cand(2, 2000, 3800, si=120)) == "skip")
+check("实测不低于平均的类别：二星 2.6 倍买；三星 2.1 倍还是犹豫", V(cand(2, 2000, 5200, si=103)) == "buy" and V(cand(3, 2000, 4200, si=103)) == "hesitate")
 o = op(1200, 3500, stars=2); P.Apply(o, peers(6500, 6800, 7000)); o.stars, o.verified, o.strategy = o.model_stars, o.model_verified, "GEAR"
 check("二星、特别便宜、同款抬轿子（三件 65s 起）：买", V(o) == "buy")
 check("同款也只值这个价：不买", V(cand(3, 2000, 6000, peer="flat")) == "skip")
@@ -988,5 +1073,25 @@ if g.HAVE_GOODS:
     L.execute("ForeverQuantTodClick(TR[TI]); ForeverQuantDB.wave = nil; ForeverQuantDB.waveLast = nil; ForeverQuantGoods.hist = nil; ForeverQuantDebugTod.cache = nil")
 L.execute("ForeverQuantDB.waveLast = nil")
 g.NOW = 1794520000
+L.execute("""
+    local T, w = ForeverQuantTrade, ForeverQuantDB.walk
+    ForeverQuantDB.walk = { on = true }; ForeverQuantDB.postDur = nil
+    D1, D2, D3 = T.PostDur({}), T.PostDur({ blue = true }), T.PostDur({ ctl = true })
+    ForeverQuantDB.walk.on = false; D4 = T.PostDur({})
+    ForeverQuantDB.walk.on = true; ForeverQuantDB.postDur = 2; D5 = T.PostDur({}); ForeverQuantDB.postDur = nil
+    ForeverQuantDB.walk = w
+    E1, E2, E3 = T.ExpUnit(2), T.ExpUnit(8), T.ExpUnit(24)""")
+check("上架时长：开着自动取信的绿装挂 2 小时；蓝装、控价的、没开自动取信的、/fq dur 8 的挂 8 小时",
+      (g.D1, g.D2, g.D3, g.D4, g.D5) == (1, 2, 2, 2, 2))
+check("挂 2 小时流拍只算 1/4 次，8 小时、24 小时算 1 次", (g.E1, g.E2, g.E3) == (0.25, 1, 1))
+L.execute("""
+    ForeverQuantDB.goods = ForeverQuantDB.goods or {}
+    local old = ForeverQuantDB.goods.lots
+    ForeverQuantDB.goods.lots = { { id = 11370, name = "黑铁矿石", qty = 235, cost = 220900 } }
+    ForeverQuantDebugTod.cache = nil
+    local rows = ForeverQuantDebugTod.Rows()
+    H1, H1N = rows[1] and rows[1].item_id, rows[1] and rows[1].name
+    ForeverQuantDB.goods.lots = old; ForeverQuantDebugTod.cache = nil""")
+check("大宗页：手里有的货排在最上面，名字前标件数", g.H1 == 11370 and "[持235]" in str(g.H1N) and "黑铁矿石" in str(g.H1N))
 print("全部通过" if ok else "有失败项")
 sys.exit(0 if ok else 1)

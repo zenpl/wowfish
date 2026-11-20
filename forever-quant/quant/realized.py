@@ -25,7 +25,12 @@ def units(db):
     stock, live, unk, last_sold, out = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list), []
 
     def back(u, t, how):                                      # 这一次没卖掉，货回到手里
-        u["posts"][-1].update(end=t, out=how)
+        p = u["posts"][-1]
+        if how == "expired":                                  # 到期回来的：这一段在架上挂满了它那一档的时长（按上架时记的档位算，不按发现的时间）
+            p["shelf"] = p.get("shelf", 0) + p.get("durh", 8) * 3600
+        if how == "expired" and p["shelf"] < FULL_SHELF:      # 挂 2 小时流拍的：还没挂满一个"8 小时窗口"，等它重新挂上接着算
+            how = "short"
+        p.update(end=t, out=how)
         u["state"] = "held"
         stock[u["name"]].insert(0, u)
 
@@ -48,7 +53,13 @@ def units(db):
             if not u["item_id"]:
                 u["item_id"] = iid
             m = re.search(r"dep=(\d+)", extra or "")
-            u["posts"].append(dict(t=t, p=amt / max(1, qty), dep=int(m.group(1)) if m else 0, end=None, out="open"))
+            dep, prev = int(m.group(1)) if m else 0, u["posts"][-1] if u["posts"] else None
+            md = re.search(r"dur=(\d+)", extra or "")
+            durh = DUR_HOURS.get(int(md.group(1)), 8) if md else 8
+            if prev and prev["out"] == "short":               # 接着上一段没挂满的：并成同一次挂单（价按最新的；前几段的押金已经赔掉，记在 lost）
+                prev.update(p=amt / max(1, qty), lost=prev.get("lost", 0) + prev["dep"], dep=dep, end=None, out="open", durh=durh)
+            else:
+                u["posts"].append(dict(t=t, p=amt / max(1, qty), dep=dep, end=None, out="open", shelf=0, durh=durh))
             u["state"] = "open"
             live[name].append(u)
         elif kind in ("SOLD", "EXPIRED", "CANCEL", "UNKNOWN"):
@@ -119,7 +130,7 @@ def stat(us, now=None):
     d["cal"], d["cal_n"] = (median(cal), len(cal)) if cal else (None, 0)
     d["cost"] = median(u["cost"] for u in us if u["cost"] is not None) if any(u["cost"] is not None for u in us) else None
     # 每买一件最后落袋多少：卖掉的算净收入，一天后还没卖掉的按 0 收入算（偏保守），流拍的押金都扣
-    net = [(u["sold"] * (1 - CUT) if u["state"] == "sold" else 0) - u["cost"] - sum(p["dep"] for p in u["posts"] if p["out"] == "expired") for u in done]
+    net = [(u["sold"] * (1 - CUT) if u["state"] == "sold" else 0) - u["cost"] - sum(p.get("lost", 0) + (p["dep"] if p["out"] in ("expired", "short") else 0) for p in u["posts"]) for u in done]
     d["net"], d["net_n"] = (sum(net) / len(net), len(net)) if net else (None, 0)
     d["roi"] = sum(net) / sum(u["cost"] for u in done) if done and sum(u["cost"] for u in done) > 0 else None
     return d
@@ -142,7 +153,11 @@ import numpy as np
 OUT = Path(__file__).resolve().parent.parent / "data" / "realized.json"
 PRICE_EDGES = [2500, 5000, 7500, 10000, 15000]             # 挂价档（铜）：25 银以下 / 25-50 / 50-75 / 75-100 / 1-1.5 金 / 1.5 金以上
 PENALTY = {"key": 2.0, "label": 2.0, "cell": 5.0, "loc": 3.0, "band": 3.0, "price": 1.0, "try": 1.0, "dup": 1.0}
-RELIST_CUT = 0.9                                            # 流拍一次降一成（和插件的重挂规则一致）
+# 2026-11-19 起绿装改挂 2 小时（保证金是 8 小时的 1/4）。卖出率、模型、流拍降价都是按"挂满 8 小时算一次"定的，
+# 所以把同一件货接连几次 2 小时的挂单并成一次：在架上累计不到 FULL_SHELF 就流拍的记成 short，下次上架接着算。
+FULL_SHELF = 7 * 3600
+DUR_HOURS = {1: 2, 2: 8, 3: 24}                              # 上架时记的档位 -> 小时（保证金 1 : 4 : 12，游戏里实测）
+RELIST_CUT = 0.85                                           # 流拍一次降 15%（和插件的 Pricing.RELIST_KEEP 一致）
 
 
 def price_band(p):
@@ -285,6 +300,18 @@ def index(m, key, label):
     """实测指数：同样的部位、等级、价位下，这类货一次挂单卖掉的概率 ÷ 平均水平。1.0 = 平均。"""
     ref = m.p([])
     return m.p([f"key={key}", f"label={label}", f"cell={key}|{label}"]) / ref
+
+
+def sell_table(m, rule):
+    """给插件用的实测指数表：{类型: {后缀: 指数 × 100}}，只含我们自己挂过 MIN_CELL 次以上的。"""
+    out = {}
+    if not m:
+        return out
+    for key in (rule.get("wearers") or {}):
+        for label in (rule.get("suffix_stats") or {}):
+            if m.cell_n(key, label) >= MIN_CELL:
+                out.setdefault(key, {})[label] = int(round(index(m, key, label) * 100))
+    return out
 
 
 MIN_CELL = 15            # 这类货我们自己至少挂过这么多次，才敢凭实测把它判成"难卖"

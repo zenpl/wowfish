@@ -4,6 +4,7 @@
 所有功能都在游戏里开关，这里只管"看信号、按键"：
   左上角主信号块   品红 = 分解（隔几秒按一次）；蓝色 = 买入/上架（按一次）。颜色里带着该按哪个键。
   钓鱼请求块       黄色 = 请钓鱼。游戏里 /fq fish 开关。
+  走路指令块       绿里带蓝 = 请按住前进 / 转向键，或按一次互动键（去信箱取信，游戏里 /fq walk）。块一灭就全部松开。
   状态块           绿 = 正常；红 = 背包满；橙 = 角色死亡。钓鱼时看不到它超过 8 秒 = 掉线/读条，停手。
   数据条           插件偶尔在信号块右边闪几秒的一条彩色格子 = 它在往电脑传数据（像素通道，见 wire.py），读到就存进行情分析的收件箱。
 另外会顺带启动行情分析（~/forever-quant 的 python3 -m quant auto），游戏里扫描存盘后自动分析。
@@ -29,7 +30,7 @@ log = fisher.log
 
 def read_screen():
     """读左上角一小片，返回 {'press': (键, 'slow'|'fast') 或 None, 'fish': bool, 'guard': 'ok'|'full'|'dead'|None}。"""
-    out = {"press": None, "fish": False, "guard": None}
+    out = {"press": None, "fish": False, "guard": None, "walk": 0}
     try:
         x, y, w, h = vision.win_rect()
         img = vision.grab(x, y, 40, 170 if sys.platform == "darwin" else 130)      # macOS 窗口有标题栏，信号块靠下一点
@@ -48,12 +49,80 @@ def read_screen():
             out["press"] = (KEYS[idx - 1], kind)
             break
     out["fish"] = vision.solid_block((r > 243) & (g > 243) & (b < 12)) is not None
+    pos = vision.solid_block((r < 12) & (g > 243) & (b > 18) & (b < 222))          # 走路指令：蓝色通道 = 指令号 x 30
+    if pos is not None:
+        block = b[pos[0]:pos[0] + 10, pos[1]:pos[1] + 10]
+        if int(block.max()) - int(block.min()) <= 6:
+            idx = int(round(float(np.median(block)) / 30.0))
+            out["walk"] = idx if 1 <= idx <= 6 else 0
     for name, m in (("ok", (g > 243) & (r < 12) & (b < 12)), ("full", (r > 243) & (g < 12) & (b < 12)),
                     ("dead", (r > 243) & (g > 116) & (g < 140) & (b < 12))):
         if vision.solid_block(m) is not None:
             out["guard"] = name
             break
     return out
+
+
+class Walker:
+    """去信箱取信的那段路：插件算好该往哪走，用色块说"按住哪个键"，这里只管按住 / 松开。
+    色块一灭、窗口一失焦，立刻全部松开。只在 Linux 上做（要能分开发按下和松开）。"""
+    # 方向键：这个号的 A / D 是横移，转身是左右方向键（2026-11-19 实测 + 玩家确认）
+    HOLD = {1: ("Up",), 2: ("Left",), 3: ("Right",), 4: ("Up", "Left"), 5: ("Up", "Right")}
+    MAX_SEC = 240                                 # 插件自己 3 分钟就会停；这里再留一道，免得色块卡住时一直按着
+
+    def __init__(self, kb, interact_key):
+        self.kb, self.interact, self.down, self.last, self.since, self.locked = kb, interact_key, set(), 0, None, False
+
+    def _send(self, key, press):
+        from Xlib import X, XK
+        from Xlib.ext import xtest
+        d = self.kb.d
+        xtest.fake_input(d, X.KeyPress if press else X.KeyRelease, d.keysym_to_keycode(XK.string_to_keysym(key)))
+        d.sync()
+
+    def release_all(self):
+        for k in list(self.down):
+            self._send(k, False)
+        self.down.clear()
+
+    def apply(self, cmd):
+        """cmd：0 = 没有指令。返回 True 表示这一轮归走路管（主循环别的事先不做）。"""
+        if sys.platform == "darwin":
+            return False
+        if not cmd:
+            if self.down or self.since:
+                self.release_all()
+                if self.since:
+                    if getattr(self, "seen", ""):
+                        log("走路指令序列" + self.seen)
+                        self.seen = ""
+                    log(f"走路指令结束，按键已松开（这一段 {time.time() - self.since:.0f} 秒）")
+            self.last, self.since, self.locked = 0, None, False
+            return False
+        if self.since is None:
+            self.since = time.time()
+            log("收到走路指令（去信箱取信 / 回拍卖师）")
+        if self.locked or time.time() - self.since > self.MAX_SEC:
+            if not self.locked:
+                self.locked = True
+                self.release_all()
+                log("走路指令亮了超过 4 分钟，不正常：松开按键，等它灭了再说")
+            return True
+        if cmd != self.last:                      # 行车记录：指令每变一次记一笔，走错了拿它和插件那边的记录对
+            self.seen = getattr(self, "seen", "") + f" {time.time() - self.since:.1f}:{cmd}"
+            if len(self.seen) > 160:
+                log("走路指令序列" + self.seen)
+                self.seen = ""
+        want = set(self.HOLD.get(cmd, ()))
+        for k in self.down - want:
+            self._send(k, False)
+        for k in want - self.down:
+            self._send(k, True)
+        self.down = want
+        if cmd == 6 and self.last != 6:           # 互动键：色块每亮一次按一下
+            self.kb.tap(self.interact)
+        self.last = cmd
+        return True
 
 
 class Analysis:
@@ -180,6 +249,7 @@ def main():
 
     kb = fisher.Keyboard()
     fishing = Fishing(kb, args)
+    walker = Walker(kb, args.interact_key)
     analysis = Analysis(not args.no_analysis)
     if sys.platform != "darwin" and os.path.isdir(analysis.dir):
         # 像素通道：插件把扫到的行情画成数据条，这里读走，不用等重载界面。单独一个线程，游戏不在前台也照读
@@ -191,9 +261,15 @@ def main():
         while True:
             analysis.tick()
             if not kb.wow_focused():
+                walker.release_all()             # 窗口不在前台：走到一半也立刻松开
                 time.sleep(0.5)
                 continue
             scr = read_screen()
+
+            # 0) 走路（去信箱取信）：按住插件说的键，别的先不管；指令变得快，所以这一段查得勤
+            if walker.apply(scr["walk"]):
+                time.sleep(0.02)
+                continue
 
             # 1) 买入 / 上架：按一次，等信号消失
             if scr["press"] and scr["press"][1] == "fast":
@@ -256,6 +332,7 @@ def main():
             fishing.end("手动退出")
         log("已退出")
     finally:
+        walker.release_all()
         analysis.stop()
         if fishing.meter:
             fishing.meter.close()

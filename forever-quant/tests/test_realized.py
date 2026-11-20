@@ -14,6 +14,21 @@ def db_with(lines, trade=()):
     return db
 
 
+class ShortListings(unittest.TestCase):
+    def test_two_hour_posts_merge_into_one_window(self):
+        """挂 2 小时流拍三次再卖掉 = 一次 8 小时窗口内卖掉；连着四次流拍 = 流拍一次。押金都算赔掉的。"""
+        db = db_with(["100|BUY|7|0|1|1000|甲|", "200|POST|7|0|1|5000|甲|dep=10,dur=1", "7500|EXPIRED|7|0|1|0|甲|",
+                      "8000|POST|7|0|1|4800|甲|dep=10,dur=1", "15300|EXPIRED|7|0|1|0|甲|", "16000|POST|7|0|1|4600|甲|dep=10,dur=1", "17000|SOLD|0|0|1|0|甲|拍卖行",
+                      "100|BUY|8|0|1|1000|乙|"] + [x for i in range(4) for x in (f"{200 + i * 8000}|POST|8|0|1|3000|乙|dep=5,dur=1", f"{7500 + i * 8000}|EXPIRED|8|0|1|0|乙|")]
+                     + ["40000|POST|8|0|1|2500|乙|dep=5,dur=1"])
+        a, b = R.units(db)
+        self.assertEqual((a["state"], a["sold"], [p["out"] for p in a["posts"]], a["posts"][0]["lost"]), ("sold", 4600, ["sold"], 20))
+        self.assertEqual([p["out"] for p in b["posts"]], ["expired", "open"])
+        self.assertEqual((b["posts"][0]["lost"], b["posts"][0]["dep"]), (15, 5))
+        d = R.stat([a])
+        self.assertEqual((d["hit1"], d["posts"]), (1.0, 1))
+
+
 class Units(unittest.TestCase):
     def test_lifecycle(self):
         db = db_with(["100|BUY|7|0|1|1000|强盗之甲|", "200|POST|7|0|1|5000|强盗之甲|dep=30,dur=2", "29000|EXPIRED|7|0|1|0|强盗之甲|",

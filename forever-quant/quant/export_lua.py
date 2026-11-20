@@ -178,7 +178,9 @@ def rule_lines(rule_export):
     lines.append("        stats_cn = { " + ", ".join(f"[{lua_str(l)}] = {lua_str(v)}" for l, v in r["stats_cn"].items()) + " },")
     lines.append("        boost = { " + ", ".join(f"[{lua_str(l)}] = {n}" for l, n in (r.get("boost") or {}).items()) + " },")
     lines.append("        nstats = { " + ", ".join(f"[{lua_str(l)}] = {n}" for l, n in r["nstats"].items()) + " },")
-    for name in ("value", "star", "role", "ok", "role_key", "role_value", "tier", "need", "multi", "multi_note", "multi_n", "role_short"):
+    for name in ("value", "star", "role", "ok", "role_key", "role_value", "tier", "need", "multi", "multi_note", "multi_n", "role_short", "sell"):
+        if name not in r:
+            continue
         lines.append(f"        {name} = {{")
         for key, labels in r[name].items():
             def fmt(v):

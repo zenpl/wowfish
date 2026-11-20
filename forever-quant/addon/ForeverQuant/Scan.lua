@@ -829,6 +829,33 @@ do
         for _, e in ipairs(posted) do sum = sum + (e.cost or 0) end
         return math.floor(sum)
     end
+    -- 挂出去的那些批次后来怎么样了。拍卖到期一小时后（没挂过的老批次：买入 13 小时后），背包里的数稳定了、取信的不在路上、信箱里也没有新信：
+    --   一件都不在手上 -> 卖掉了，从名单上拿掉；只回来一部分 -> 其余的卖掉了，这一批缩成回来的件数（成本按比例），接着挂。
+    -- 全数回来的不用管：下面"再挂"那一步会按现在的行情重新挂（仍然要够卖点，不亏本卖）。
+    G.DUR = { 2, 8, 24 }
+    function G.Settle()
+        if time() - (G.settledAt or 0) < 30 then return end
+        G.settledAt = time()
+        local lots, Wk = G.Cfg().lots, ForeverQuantWalk
+        local walking = Wk and Wk.state and Wk.state ~= "idle"
+        local mail = HasNewMail and HasNewMail()
+        for i = #lots, 1, -1 do
+            local lot = lots[i]
+            local have = math.max(0, (((C_Item and C_Item.GetItemCount) or GetItemCount)(lot.id) or 0) - (lot.base or 0))
+            if have ~= lot.seenN then lot.seenN, lot.seenAt = have, time() end
+            local due = (lot.listed and lot.listed + (G.DUR[lot.dur or 2] or 8) * 3600 or (lot.t or 0) + 12 * 3600) + 3600
+            if time() > due and time() - (lot.seenAt or 0) >= 60 and not walking and not mail and have < lot.qty then
+                if have <= 0 then
+                    Say(string.format("%s ×%d 到期后没有退回来，按卖掉算，这一批结了。", lot.name or lot.id, lot.qty))
+                    table.remove(lots, i)
+                else
+                    Say(string.format("%s 挂了 %d 件，退回来 %d 件（其余的卖掉了）。剩下的到了卖点接着挂。", lot.name or lot.id, lot.qty, have))
+                    lot.cost, lot.qty, lot.listed, lot.saidLow = math.floor(lot.cost * have / lot.qty), have, nil, nil
+                    lot.t = math.min(lot.t or time(), time() - 3600)          -- 不再按"刚买的"用买入时算的挂价
+                end
+            end
+        end
+    end
     function G.Model(id)                                -- 电脑端对这件货的结论（Recommendations.lua 里的 wave 段）
         local w = ForeverQuantRecommendations and ForeverQuantRecommendations.wave
         for _, r in ipairs(w and w.items or {}) do
@@ -881,7 +908,15 @@ do
     --     没有足够的历史（不到 12 次扫描）不做。
     -- 有好几个厚价位都满足时取净赚最多的那个——低价段量够大时，会连上面零星的货一起买掉，把价提到更高、更厚的那一档。
     -- 不看电脑端模型，也不管是不是跌势：只看这一刻的挂单。自己挂单所在的档不买（买不了），最多拿它当靠山。
-    local SW = { low = 0.8, thick = 15, band = 1.05, spare = 0.15, spareMin = 5, minProfit = 3000 }
+    -- 手里压着这种货时的加仓（护盘）。玩家 2026-11-19 先提了两种做法（收掉下面一小段挂回去；多收几段挂到更高的价位），
+    -- 看了账之后否了第二种（"风险太高"），并说加仓的风险评估和决定由我们来做。定下的规矩：
+    --   加仓本身必须是一笔好买卖，不能拿"救手里的货"当理由——所以和没货时的买断用同一套门槛：
+    --     下面是一段明显便宜的断层（比挂价便宜两成以上，夹着的零星货很少）、新买的这部分扣抽成自己净赚三成以上、至少 30 银；
+    --   另外再加三条：价格在跌不加（没货时也是这条）；连手里的合起来按新挂价卖不能亏；这一种货合计压的钱不超过单次上限。
+    --   同一种货两小时内最多加一次。
+    -- 为什么这么严：加仓是往一个已经没卖动的货上再押钱。新买的只赚几个点的那种（8 银 99 收、9 银 99 挂），
+    -- 上面的墙一薄、再来个压价的，就是更多的货一起压着。
+    local SW = { low = 0.8, thick = 15, band = 1.05, spare = 0.15, spareMin = 5, minProfit = 3000, holdEvery = 7200 }
     function G.Sweep(id, tiers, lim)
         local n, best, why, ownAt = #tiers, nil, nil, nil
         for i, t in ipairs(tiers) do if (t.own or 0) > 0 then ownAt = i break end end
@@ -901,11 +936,14 @@ do
                     if tiers[k].price <= sell * SW.low then lowQ = lowQ + tiers[k].qty else spareQ = spareQ + tiers[k].qty end
                 end
                 local net, bad = math.floor(sell * (1 - CUT)) * qty - cost, nil
+                local all = lim.hold and (math.floor(sell * (1 - CUT)) * (qty + lim.hold.qty) - (cost + lim.hold.cost))
                 if lowQ == 0 then bad = "没有够低的一段（要比上面的厚价位便宜两成以上）"
                 elseif spareQ > math.max(SW.spareMin, lowQ * SW.spare) then bad = "低价段和厚价位之间夹的货太多，是阶梯不是断层"
                 elseif cost > (lim.afford or 0) then bad = "钱的上限不够把这一段买断（要 " .. Coin(cost) .. "）"
                 elseif net < cost * MIN_NET then bad = "买断后挂在厚价位下面，扣抽成赚不到三成"
                 elseif net < SW.minProfit then bad = "总共赚不到 30 银，不值得"
+                elseif lim.hold and all < 0 then bad = string.format("连手里的 %d 件一起按 %s 挂，合起来是亏的", lim.hold.qty, Coin(sell))
+                elseif lim.hold and cost + lim.hold.cost > (lim.cap or 0) then bad = "加上手里的，这一种货压的钱超过单次上限了"
                 elseif not best or net > best.net then
                     best = { id = id, qty = qty, cost = cost, sell = sell, wall = wall, net = net, sweep = true }
                 end
@@ -1059,9 +1097,26 @@ do
             G.Listed(id, own)
         end
         -- 这件货手里还有没挂出去的：等它挂出去再买下一批（挂的时候按"背包里比买之前多出来的"认货，两批混在一起就认不清了）
-        for _, lot in ipairs(cfg.lots) do if lot.id == id then return end end
         for _, p in ipairs(G.queue) do if p.id == id then return end end
         if G.cur and G.cur.id == id then return end
+        for _, lot in ipairs(cfg.lots) do
+            if lot.id == id then                         -- 手里有这种货：看要不要护盘（货得在背包里、没挂着）
+                local have = (((C_Item and C_Item.GetItemCount) or GetItemCount)(id) or 0) - (lot.base or 0)
+                if lot.listed or have < lot.qty or time() - (lot.supAt or 0) < SW.holdEvery then return end
+                local queued = 0
+                for _, p in ipairs(G.queue) do queued = queued + p.cost end
+                local afford = math.min(cfg.perBuy, cfg.budget - G.Held() - queued, (GetMoney() or 0) - 10000 - queued)
+                G.lastWhy = G.lastWhy or {}
+                if G.Falling(id) then G.lastWhy[id] = "护盘：价格在跌，不加仓" return end
+                local plan, why = G.Sweep(id, tiers, { afford = afford, typical = G.Typical(id), hold = lot, cap = cfg.perBuy })
+                if not plan then G.lastWhy[id] = "护盘：" .. why return end
+                plan.name, plan.support = lot.name, true
+                lot.supAt = time()
+                G.queue[#G.queue + 1] = plan
+                Say(string.format("护盘 %s：下面压着 %d 件共 %s，买断后连手里的 %d 件一起按 %s 挂（上面的厚价位 %s）。", lot.name or id, plan.qty, Coin(plan.cost), lot.qty, Coin(plan.sell), Coin(plan.wall)))
+                return
+            end
+        end
         local model, at = G.Model(id)
         -- 流拍惩罚（Core.lua 的 Trade.Flop）：这种货最近流拍比卖出多两次以上，就不算"确定性高"了，不买
         local T, nm = ForeverQuantTrade, C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)
@@ -1122,23 +1177,26 @@ do
     end
     local function Count(id) return ((C_Item and C_Item.GetItemCount) or GetItemCount)(id) or 0 end
     -- 卖点（玩家 2026-11-16 定的）：不是货一到手就挂。现在挂（压别人最低价 1 铜）扣掉抽成能赚到"要求的利润"才算到了卖点，否则捂着。
-    -- 要求的利润随捂的时间往下放，在等好价和周转之间取平衡：刚买时 30%，匀速降到 24 小时的 10%，再降到 48 小时的 5%，之后一直 5%。
-    -- 所以买得够低的货（比如刚买断的低价段）当场就是卖点；买得不那么低的要等价回来，等得越久越肯让利，但不会自动亏本卖。
+    -- 要求的利润随捂的时间往下放，但放得慢（玩家 2026-11-19 定的：大宗不要轻易降价出货，可以等）：
+    -- 刚买时 30%，匀速降到 3 天的 20%，再降到 7 天的 10%，之后一直 10%。（之前是 24 小时 10%、48 小时 5%。）
+    -- 所以买得够低的货（比如刚买断的低价段）当场就是卖点；买得不那么低的要等价回来，不会自动亏本卖。
     -- 行情比计划的挂价高就按高的挂。返回 价格；或者 nil、现在挂能赚的比例、要求的比例。
-    local HOLD = { start = 0.30, day = 0.10, floor = 0.05 }
+    local HOLD = { start = 0.30, mid = 0.20, midH = 72, floor = 0.10, floorH = 168 }
     function G.Need(lot)
         local h = (time() - (lot.t or time())) / 3600
-        if h <= 24 then return HOLD.start - (HOLD.start - HOLD.day) * h / 24 end
-        if h <= 48 then return HOLD.day - (HOLD.day - HOLD.floor) * (h - 24) / 24 end
+        if h <= HOLD.midH then return HOLD.start - (HOLD.start - HOLD.mid) * h / HOLD.midH end
+        if h <= HOLD.floorH then return HOLD.mid - (HOLD.mid - HOLD.floor) * (h - HOLD.midH) / (HOLD.floorH - HOLD.midH) end
         return HOLD.floor
     end
     function G.PostPrice(lot)
         local p
         local w = ForeverQuantDB.waveLast and ForeverQuantDB.waveLast[lot.id]
         if w and time() - (w.t or 0) < 2400 then p = (w.other or w.min) - 1              -- 贴着现在别人的最低价挂
-        elseif time() - (lot.t or 0) < 3600 then p = lot.sell                            -- 刚买的、手头没有新行情：按买的时候算好的价
+        elseif time() - (lot.support or lot.t or 0) < 3600 then p = lot.sell             -- 刚买的、手头没有新行情：按买的时候算好的价
         else return nil end                                                              -- 行情太旧：等下一轮扫描再说
-        local margin, need = math.floor(p * (1 - CUT)) * lot.qty / lot.cost - 1, G.Need(lot)
+        -- 刚护过盘的（一天内）：按护盘时算的要求（合并成本不亏），不按"捂得越久要求越低"那条线——那条线是给没人压价时等行情用的
+        local fresh = lot.support and time() - lot.support < 86400
+        local margin, need = math.floor(p * (1 - CUT)) * lot.qty / lot.cost - 1, fresh and 0 or G.Need(lot)
         if margin < need - 1e-9 then return nil, margin, need end
         return p
     end
@@ -1157,7 +1215,7 @@ do
             local bag, slot = BagSlot(c.id)
             if not bag then G.state, G.cur = "idle", nil return end
             local ok, err = pcall(function()
-                C_AuctionHouse.PostCommodity(ItemLocation:CreateFromBagAndSlot(bag, slot), 2, c.qty, c.price)
+                C_AuctionHouse.PostCommodity(ItemLocation:CreateFromBagAndSlot(bag, slot), c.dur or 2, c.qty, c.price)
             end)
             if not ok then return Fail("上架", err) end
             c.before = Count(c.id)
@@ -1167,7 +1225,13 @@ do
     local function Bought(total)
         local c, cfg = G.cur, G.Cfg()
         local cost = total or c.quote or c.cost
-        cfg.lots[#cfg.lots + 1] = { id = c.id, name = c.name, qty = c.qty, cost = cost, sell = c.sell, t = time(), base = c.base or 0 }
+        local held
+        if c.support then for _, lot in ipairs(cfg.lots) do if lot.id == c.id then held = lot end end end
+        if held then                                     -- 护盘买的：并进手里那一批（成本合在一起算），取回来后整批按新挂价挂
+            held.qty, held.cost, held.sell, held.support, held.saidLow = held.qty + c.qty, held.cost + cost, c.sell, time(), nil
+        else
+            cfg.lots[#cfg.lots + 1] = { id = c.id, name = c.name, qty = c.qty, cost = cost, sell = c.sell, t = time(), base = c.base or 0 }
+        end
         local w = ForeverQuantDB.waveLast and ForeverQuantDB.waveLast[c.id]              -- 比挂价便宜的刚被我们买光了：别再拿买之前的最低价去压自己的挂价
         if w and w.min <= c.sell then w.min, w.other = c.sell + 1, w.other and c.sell + 1 end
         Say(string.format("|cff40ff40买到|r %s ×%d，花了 %s。去邮箱取回来，会按 %s 一件自动挂出去。", c.name, c.qty, Coin(cost), Coin(c.sell)))
@@ -1229,10 +1293,10 @@ do
         if G.state == "posting" then
             local c = G.cur
             if Count(c.id) <= c.before - c.qty then
-                local lots = G.Cfg().lots
-                for i, lot in ipairs(lots) do if lot == c.lot then table.remove(lots, i) break end end
-                local posted = G.Cfg().posted
-                posted[#posted + 1] = { id = c.id, qty = c.qty, cost = c.lot.cost, t = time() }
+                -- 挂出去以后这一批还留在名单上，直到确认卖掉（见 G.Settle）：到期退回来的要接着挂。
+                -- 2026-11-19 以前是挂出去就从名单上拿掉，退回来的货没人管，只能手动挂。
+                local lot = c.lot
+                lot.listed, lot.dur, lot.base, lot.saidLow, lot.seenN = time(), c.dur or 2, Count(c.id), nil, nil
                 Say(string.format("|cff40ff40已上架|r %s ×%d，每件 %s（买入均价 %s）。", c.name, c.qty, Coin(c.price), Coin(c.lot.cost / c.qty)))
                 G.state, G.cur = "idle", nil
             elseif now - G.since > 6 then
@@ -1270,20 +1334,33 @@ do
             return
         end
         if not G.On() then return end
+        G.Settle()
         for _, lot in ipairs(G.Cfg().lots) do            -- 再挂：货已经取回背包的
             if (lot.fail or 0) < 2 and Count(lot.id) >= (lot.base or 0) + lot.qty and BagSlot(lot.id) then
                 local price, margin, need = G.PostPrice(lot)
                 if price then
-                    G.cur = { id = lot.id, name = lot.name, qty = lot.qty, price = price, lot = lot }
+                    local T = ForeverQuantTrade
+                    G.cur = { id = lot.id, name = lot.name, qty = lot.qty, price = price, lot = lot, dur = (T and T.PostDur and T.PostDur({})) or 2 }
                     G.state, G.since = "post", now
                     return
                 elseif not lot.saidLow then
                     lot.saidLow = true
-                    Say(margin and string.format("%s 还不到卖点：现在挂只能赚 %d%%，要 %d%% 才挂（捂得越久要求越低，最低 5%%，不亏本卖）。先捂着。",
+                    Say(margin and string.format("%s 还不到卖点：现在挂只能赚 %d%%，要 %d%% 才挂（捂得越久要求越低，7 天后最低 10%%，不亏本卖）。先捂着。",
                         lot.name, math.floor(margin * 100), math.ceil(need * 100)) or string.format("%s 手头的行情太旧，等下一轮扫描再决定挂不挂。", lot.name))
                 end
             end
         end
+    end)
+    -- 你自己手动把名单上的货挂出去了：记下挂出的时间，到期后照样结算（卖掉的结掉，退回来的接着挂）。
+    -- 以前不记，手动挂掉的批次一直留在名单上占着压货额度（2026-11-19 无瑕鳞片）。
+    pcall(function()
+        hooksecurefunc(C_AuctionHouse, "PostCommodity", function(item, duration)
+            if G.state == "post" or G.state == "posting" then return end          -- 我们自己挂的，另有处理
+            local id = C_Item and C_Item.GetItemID and C_Item.DoesItemExist(item) and C_Item.GetItemID(item)
+            for _, lot in ipairs(G.Cfg().lots) do
+                if lot.id == id then lot.listed, lot.dur, lot.base, lot.seenN = time(), duration or 2, 0, nil end
+            end
+        end)
     end)
     function G.Toggle()
         local cfg = G.Cfg()
@@ -1300,24 +1377,502 @@ do
     end
     function G.Summary()                                 -- 给「大宗套利」页的说明行
         local cfg = G.Cfg()
-        return string.format("捡漏%s · 没挂的 %d 批 + 挂着的 %d 批，共压 %s / 上限 %s", G.broken and "出错停手了" or (cfg.on and "开" or "关"), #cfg.lots, #cfg.posted, Coin(G.Held()), Coin(cfg.budget))
+        return string.format("捡漏%s · 手里 %d 批（含挂着等结果的），共压 %s / 上限 %s", G.broken and "出错停手了" or (cfg.on and "开" or "关"), #cfg.lots, Coin(G.Held()), Coin(cfg.budget))
     end
     function G.Command(sub, n)                           -- /fq goods [budget 金 | per 金 | drop]
         local cfg = G.Cfg()
         if sub == "budget" and n then cfg.budget = n * 10000
         elseif sub == "per" and n then cfg.perBuy = n * 10000
-        elseif sub == "drop" then cfg.lots = {}; Say("手里的货都不管了（不会再自动挂）。") end
+        elseif sub == "drop" then cfg.lots = {}; Say("手里的货都不管了（不会再自动挂）。")
+        elseif sub == "forget" and n then                -- 这一批已经不在手上了（卖掉了 / 自己处理了）：从名单上拿掉。/fq goods forget 物品ID
+            local hit = false
+            for i = #cfg.lots, 1, -1 do
+                if cfg.lots[i].id == n then Say(string.format("%s ×%d 从名单上拿掉了。", cfg.lots[i].name or n, cfg.lots[i].qty)); table.remove(cfg.lots, i); hit = true end
+            end
+            if not hit then Say("名单上没有这件货。") end
+        elseif sub == "adopt" and n then                 -- 把背包里一批以前买的大宗货重新收进名单（按账本上最近一次买入的成本）：/fq goods adopt 物品ID
+            local have, done = Count(n), false
+            for _, lot in ipairs(cfg.lots) do if lot.id == n then done = true end end
+            local led = ForeverQuantDB.ledger or {}
+            for i = #led, 1, -1 do
+                local t, id, qty, total, name = string.match(led[i], "^(%d+)|BUY|(%d+)|%-?%d+|(%d+)|(%d+)|([^|]*)")
+                if not done and tonumber(id) == n and tonumber(qty) > 1 and have > 0 then
+                    local q = math.min(tonumber(qty), have)
+                    cfg.lots[#cfg.lots + 1] = { id = n, name = name, qty = q, cost = math.floor(tonumber(total) * q / tonumber(qty)), sell = 0, t = tonumber(t), base = have - q }
+                    Say(string.format("收回名单：%s ×%d，成本 %s（账本上 %s 买的）。到了卖点会自动挂。", name, q, Coin(cfg.lots[#cfg.lots].cost), date("%m-%d %H:%M", tonumber(t))))
+                    done = true
+                end
+            end
+            if not done then Say("没收：背包里没有这件货，或者账本上找不到它的买入记录。") end
+        end
         Say(G.Summary() .. " · 单次最多 " .. Coin(cfg.perBuy) .. (G.state ~= "idle" and (" · 正在：" .. G.state) or ""))
         for _, lot in ipairs(cfg.lots) do
             local price, margin, need = G.PostPrice(lot)
-            Say(string.format("  %s ×%d 花了 %s，计划每件挂 %s%s · %s", lot.name or lot.id, lot.qty, Coin(lot.cost), Coin(lot.sell),
-                Count(lot.id) >= (lot.base or 0) + lot.qty and "" or "（还没取回背包）",
+            Say(string.format("  %s ×%d 花了 %s，计划每件挂 %s%s · %s", lot.name or lot.id, lot.qty, Coin(lot.cost), Coin(lot.sell or 0),
+                Count(lot.id) >= (lot.base or 0) + lot.qty and "" or (lot.listed and "（挂着，或到期了还没取回）" or "（不在背包）"),
                 price and ("到卖点了，挂 " .. Coin(price)) or (margin and string.format("捂着：现在挂赚 %d%%，要 %d%%", math.floor(margin * 100), math.ceil(need * 100)) or "等行情")))
         end
         for id, why in pairs(G.lastWhy or {}) do
             if why ~= "没有明显便宜的" then Say("  没买 " .. ((C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)) or id) .. "：" .. why) end
         end
-        Say("用法：/fq goods budget 100（压货上限 100 金）· /fq goods per 40（单次上限）· /fq goods drop（忘掉手里的货）")
+        Say("用法：/fq goods budget 100（压货上限 100 金）· /fq goods per 40（单次上限）· /fq goods forget 物品ID（这一批不在手上了）· /fq goods drop（全部忘掉）")
     end
 end
 -- GOODS-END
+
+--------------------------------------------------------------------------------
+-- 自己走去信箱取信，再走回拍卖师（/fq walk）。
+-- 为什么要有：买到的货、流拍的货都寄到信箱。没有够得着信箱的拍卖行，人不在的时候货就压在信箱里——
+-- 2026-11-17 买到挂出去的中位时间是 1.7 小时，最慢的一成超过 6.7 小时。
+--
+-- 路线怎么来：你手动走一遍。开着拍卖行 /fq walk rec，照平时那样走到信箱、打开它，打开的那一刻就录完了。
+-- 一路上每两码记一个点，回程是原路倒着走。
+-- 不假设游戏的坐标方向（2026-11-18 第一版把 UnitPosition 的两个返回值读反了，转向全是镜像的，走不到）：
+--   "朝向"和"实际往哪边挪"是什么关系，从你走的这一遍里学；"哪个键让朝向变大"，走的时候一按就知道，不对就自己换。
+-- 插件每帧算"该往哪转、该不该走"，用左上角一个小色块告诉电脑端程序按住哪个键（方向键：上 前进 / 左 左转 / 右 右转，外加互动键）。
+-- 用方向键是因为这个号的 A / D 是横移（2026-11-19 实测，按 A / D 人只平移不转身）；不改任何按键设置。
+-- 色块一灭，电脑端立刻松开所有键。
+--
+-- 停手的条件（任何一条都会松开按键、关掉自动取信、在聊天框说明原因）：
+--   进了战斗 / 角色死亡；按着前进两秒却没挪动（卡住了）；离录的路线超过 8 码；一趟超过 3 分钟；
+--   出发时离路线两头都太远；读不到位置；到了地方转着圈按了一轮互动键也没打开信箱 / 拍卖行。
+-- 这不是为了像真人，也不做任何躲检测的事：走的就是你录的那条线。
+--------------------------------------------------------------------------------
+do
+    local W = { state = "idle", cmd = 0 }
+    ForeverQuantWalk = W
+    W.CMD = { fwd = 1, left = 2, right = 3, fwdLeft = 4, fwdRight = 5, interact = 6 }
+    W.CFG = { arrive = 1.5, look = 4.0, step = 2.0, turnStart = 35, turnStop = 12, steer = 6, faceTol = 12,
+              stuckSec = 2.0, stuckDist = 0.6, offPath = 8, maxSec = 180, startDist = 10, every = 20, minGap = 3, settle = 45, cap = 12, tries = 9, scan = 40,
+              recSec = 300, recMax = 250 }
+    local function Say(msg) print("|cff55ccffFQ|r " .. msg) end
+    function W.Cfg()
+        ForeverQuantDB.walk = ForeverQuantDB.walk or {}
+        local c = ForeverQuantDB.walk
+        c.ah, c.mail, c.via = nil, nil, nil              -- 第一版录的三个点（坐标读反了的），作废
+        return c
+    end
+    -- 位置和朝向：游戏给什么就用什么，不解释哪个是北
+    function W.Pos()
+        local x, y = UnitPosition("player")
+        if not x or not y then return nil end
+        return x, y, GetPlayerFacing and GetPlayerFacing() or nil
+    end
+    local function Norm(a)                               -- 归到 (-pi, pi]
+        while a > math.pi do a = a - 2 * math.pi end
+        while a <= -math.pi do a = a + 2 * math.pi end
+        return a
+    end
+    W.Norm = Norm
+    local function Dist(x, y, p) return math.sqrt((p.x - x) ^ 2 + (p.y - y) ^ 2) end
+    -- 色块：红 0、绿拉满，蓝色通道 = 指令号 x 30
+    function W.Show(cmd)
+        if cmd == W.cmd then return end
+        W.cmd = cmd
+        if not W.frame then
+            W.frame = CreateFrame("Frame", "ForeverQuantWalkSignal", UIParent)
+            W.frame:SetSize(14, 14); W.frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, -62)
+            W.frame:SetFrameStrata("TOOLTIP")
+            W.tex = W.frame:CreateTexture(nil, "OVERLAY"); W.tex:SetAllPoints()
+        end
+        if cmd == 0 then W.frame:Hide() else W.tex:SetColorTexture(0, 1, cmd * 30 / 255, 1); W.frame:Show() end
+    end
+    function W.Stop(why, keepOn)
+        local was = W.state
+        W.state, W.pts, W.i, W.rec = "idle", nil, nil, nil
+        W.Show(0)
+        if why then Say("取信：" .. why .. (keepOn and "" or "。自动取信已关掉，查明原因后 /fq walk on 再开。")) end
+        if why and not keepOn then W.Cfg().on = false end
+        return was
+    end
+    function W.Ready()
+        local c = W.Cfg()
+        return c.path ~= nil and #c.path >= 2 and c.s ~= nil
+    end
+    function W.Busy() return W.state ~= "idle" end
+
+    -- 学"朝向 f"和"实际挪动的方位 m"的关系：m = s x f + c，s 是正负 1，c 是 90 度的整数倍。
+    -- cal 是一串 f, m, f, m……。两种 s 各算一遍 c 的集中程度，取集中的那个；
+    -- 一路没拐过弯时两种一样集中，分不出来（amb），先取 c 更贴近 90 度整数倍的，走的时候再拿新数据定。
+    function W.Learn(cal)
+        local function hyp(s)
+            local sx, sy, n = 0, 0, 0
+            for i = 1, #cal - 1, 2 do
+                local c = cal[i + 1] - s * cal[i]
+                sx, sy, n = sx + math.cos(c), sy + math.sin(c), n + 1
+            end
+            if n == 0 then return nil end
+            local mean = math.atan2(sy, sx)
+            local snap = math.floor(mean / (math.pi / 2) + 0.5) * (math.pi / 2)
+            return { s = s, c = Norm(snap), r = math.sqrt(sx * sx + sy * sy) / n, off = math.abs(Norm(mean - snap)), n = n }
+        end
+        local a, b = hyp(1), hyp(-1)
+        if not a then return nil end
+        local amb = math.abs(a.r - b.r) <= 0.02
+        local best
+        if amb then best = (b.off < a.off - 0.01) and b or a else best = (a.r > b.r) and a or b end
+        best.amb = amb
+        best.ok = best.r >= 0.8 and best.off <= math.rad(25)
+        return best
+    end
+    -- 要往 (dx, dy) 那边走，朝向该是多少
+    function W.Want(dx, dy)
+        local c = ForeverQuantDB.walk
+        return c.s * (math.atan2(dy, dx) - c.c)
+    end
+    -- 原地转：df > 0 表示朝向要变大。顺便核对"左转键是不是让朝向变大"，不是就换过来。
+    function W.Turn(df, f, now)
+        local c = ForeverQuantDB.walk
+        if not W.turnT then W.spinT, W.spinF = now, f
+        elseif now - W.spinT >= 1.5 then
+            if math.abs(Norm(f - W.spinF)) < math.rad(5) then W.fail = "按着转向键一秒半，角色没转身（左右方向键没让角色转身），停下" end
+            W.spinT, W.spinF = now, f
+        end
+        local dir = df > 0 and 1 or -1
+        -- 差得超过 90 度时认准一个方向转到底：不然转向键反着的时候，会在正背后来回换方向，永远转不过来
+        if W.turnT and W.turnDir and math.abs(df) > math.pi / 2 then dir = W.turnDir end
+        if W.turnDir ~= dir or not W.turnT then W.turnDir, W.turnT, W.turnF = dir, now, f
+        elseif now - W.turnT >= 0.5 then
+            local got = Norm(f - W.turnF)
+            if math.abs(got) > math.rad(15) and (got > 0) ~= (dir > 0) then
+                c.turn = -(c.turn or 1)
+                Say("取信：转向键和朝向的关系跟默认的相反，已经换过来。")
+            end
+            W.turnT, W.turnF = now, f
+        end
+        local left = (dir * (c.turn or 1)) > 0
+        return left and W.CMD.left or W.CMD.right, left
+    end
+
+    -- 录路线 ------------------------------------------------------------------
+    function W.RecStart()
+        if W.Busy() then return Say("正在走，先 /fq walk stop。") end
+        if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then
+            return Say("先站在拍卖师跟前、把拍卖行打开，再 /fq walk rec（这样起点一定够得着拍卖师）。")
+        end
+        local x, y, f = W.Pos()
+        if not x or not f then return Say("读不到位置或朝向（副本里读不到）。") end
+        W.rec = { pts = { { x = x, y = y, f = f } }, at = GetTime() }
+        Say("开始录。现在照平时那样走到信箱，面朝信箱把它打开——打开的那一刻自动录完。只用前进和转向，别横着走、别倒着走。/fq walk stop 取消。")
+    end
+    function W.RecTick()
+        local R = W.rec
+        local x, y, f = W.Pos()
+        if not x or not f then W.rec = nil return Say("录到一半读不到位置了，没录成。") end
+        if GetTime() - R.at > W.CFG.recSec or #R.pts > W.CFG.recMax then W.rec = nil return Say("录了太久 / 太远，取消了。") end
+        local last = R.pts[#R.pts]
+        local done = MailFrame and MailFrame:IsShown()
+        if Dist(x, y, last) >= W.CFG.step or (done and Dist(x, y, last) > 0.3) then
+            R.pts[#R.pts + 1] = { x = x, y = y, f = f }
+        elseif done then last.f = f end
+        if not done then return end
+        W.rec = nil
+        local pts, len, cal = R.pts, 0, {}
+        for i = 2, #pts do
+            local a, b = pts[i - 1], pts[i]
+            local d = Dist(a.x, a.y, b)
+            len = len + d
+            local turn = Norm(b.f - a.f)
+            if i > 2 and d >= 1.0 and math.abs(turn) < math.rad(25) then          -- 第一步含原地转身，不算
+                cal[#cal + 1] = a.f + turn / 2
+                cal[#cal + 1] = math.atan2(b.y - a.y, b.x - a.x)
+            end
+        end
+        if len < 3 then return Say("起点到信箱不到 3 码，不用走，没录。") end
+        local L = W.Learn(cal)
+        if not L or L.n < 2 then return Say("路太短，学不出方向，没录成。离远一点的信箱再试，或者告诉 Claude。") end
+        if not L.ok then
+            return Say(string.format("没录成：你走的方向和角色朝向对不上（集中度 %.2f，偏 %.0f 度），多半是中途横着走或倒着走了。只用前进和转向重录一遍。", L.r, math.deg(L.off)))
+        end
+        local c = W.Cfg()
+        c.path, c.s, c.c, c.amb, c.cal = pts, L.s, L.c, L.amb, cal
+        Say(string.format("录好了：%d 个点，全长 %.0f 码。%s", #pts, len,
+            L.amb and "这条路几乎是直的，方向关系先按最像的来，走第一趟时会自己核对。" or "方向关系学到了。"))
+        Say("试走：关掉信箱，站在这儿 /fq walk go 会走回拍卖师；在拍卖师跟前 /fq walk go 是完整一趟。没问题再 /fq walk on。")
+    end
+
+    -- 别的模块闲着没有：正在扫描、买卖、定价的时候不走
+    function W.OthersIdle()
+        local T, P, Pr, G = ForeverQuantTrade, ForeverQuantPool, ForeverQuantPeer, ForeverQuantGoods
+        if S.running then return false end
+        if T and (T.state ~= "idle" or #(T.queue or {}) > 0) then return false end
+        if P and P.Busy and P.Busy() then return false end
+        if Pr and Pr.Busy and Pr.Busy() then return false end
+        if G and (G.state ~= "idle" or #(G.queue or {}) > 0) then return false end
+        return true
+    end
+    -- 什么时候去取信：不守固定节奏，由买卖生出需求——
+    --   有货等着取（买到的、流拍退回的、撤下来的：在待上架名单上、但不在背包里）就去。等 settle 秒没有新增再出发，一阵连着买的并成一趟；
+    --   两趟出发之间至少隔 minGap 分钟，免得来回折返；
+    --   没有货要取、信箱里只有货款时不急：按 every 分钟去一趟。
+    -- 已经判了卖店的、上架失败过两次的不算（它们不会再被挂出去）。
+    -- 总闸：一小时内最多 cap 趟（手动 /fq walk go 的也算在内，但不拦手动）。
+    function W.Pending()
+        local n, copper, T = 0, 0, ForeverQuantTrade
+        for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do
+            if not h.vendor and (h.fail or 0) < 2 and not (T and T.InBags and T.InBags(h)) then n, copper = n + 1, copper + (h.post or h.target or 0) end
+        end
+        return n, copper / 10000
+    end
+    -- 返回 现在该不该去, 原因
+    function W.Due(c, now)
+        local n = W.Pending()
+        if n ~= (W.pendN or 0) then
+            if n > (W.pendN or 0) then W.pendAt = now end
+            W.pendN = n
+        end
+        local since = W.lastTrip and (now - W.lastTrip) or 1e9
+        -- 去过一趟还没取到的那些（名单上有、信箱里其实没有：早卖掉了、记错了）不算新需求，否则每 3 分钟白跑一趟
+        -- （2026-11-19 就这样来回跑了好几趟）。只有比上一趟取完时多出来的才算；剩下的留给例行那一趟。
+        if W.staleN then
+            if n < W.staleN then W.staleN = n end
+            n = n - W.staleN
+        end
+        if n > 0 then
+            if since < W.CFG.minGap * 60 then return false, "刚去过" end
+            if now - (W.pendAt or 0) < W.CFG.settle then return false, "还在进货，等一等并成一趟" end
+            return true, "有货要取"
+        end
+        if since < (c.every or W.CFG.every) * 60 then return false, "没有货要取" end
+        return true, "例行"
+    end
+    function W.TripsLastHour(now)
+        local n = 0
+        for _, t in ipairs(W.trips or {}) do if now - t < 3600 then n = n + 1 end end
+        return n
+    end
+    function W.Begin(manual)
+        local c = W.Cfg()
+        if W.Busy() then return false, "已经在路上了" end
+        if W.rec then return false, "正在录路线" end
+        if not W.Ready() then return false, "路线还没录：开着拍卖行 /fq walk rec，然后走到信箱打开它" end
+        local x, y, f = W.Pos()
+        if not x or not f then return false, "读不到角色的位置或朝向（副本里读不到）" end
+        if UnitAffectingCombat and UnitAffectingCombat("player") then return false, "在战斗中" end
+        if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return false, "角色死了" end
+        local A = ForeverQuantAction
+        if not manual and A and A.Online and not A.Online() then return false, "电脑端程序没连上，没人按键" end
+        local d0, dN = Dist(x, y, c.path[1]), Dist(x, y, c.path[#c.path])
+        W.startedAt, W.lastTrip, W.took = GetTime(), GetTime(), 0
+        W.trips = W.trips or {}
+        while W.trips[1] and GetTime() - W.trips[1] >= 3600 do table.remove(W.trips, 1) end
+        W.trips[#W.trips + 1] = GetTime()
+        c.log = { string.format("start %.1f %.1f %.0f turn=%s", x, y, math.deg(f), tostring(c.turn)) }
+        if d0 <= W.CFG.startDist then
+            W.Leg("toMail"); Say("去信箱取信。")
+        elseif manual and dN <= W.CFG.startDist then
+            W.Leg("toAH"); Say("从信箱这头走回拍卖师。")
+        else
+            return false, string.format("离录的起点 %.0f 码、离信箱 %.0f 码，都太远，不出发", d0, dN)
+        end
+        return true
+    end
+    function W.Leg(state)                                -- 开始走一段：toMail 顺着走，toAH 倒着走
+        local c = W.Cfg()
+        local pts = {}
+        if state == "toMail" then for i = 1, #c.path do pts[#pts + 1] = c.path[i] end
+        else for i = #c.path, 1, -1 do pts[#pts + 1] = c.path[i] end end
+        W.state, W.pts, W.i, W.turning = state, pts, 1, false
+        W.fwdSince, W.seg, W.turnT, W.tries, W.nextTry, W.scanOff, W.fail = nil, nil, nil, 0, 0, 0, nil
+    end
+    -- 每帧算一次该按什么。返回指令号；-1 = 走到了；nil + 原因 = 该停手。
+    function W.Steer(x, y, f, now)
+        local C, K, c = W.CFG, W.CMD, ForeverQuantDB.walk
+        local pts, n = W.pts, #W.pts
+        -- 走到哪了：往前看几个点，取离得最近的
+        local best, bd = W.i, Dist(x, y, pts[W.i])
+        for j = W.i + 1, math.min(W.i + 4, n) do
+            local d = Dist(x, y, pts[j])
+            if d <= bd then best, bd = j, d end
+        end
+        W.i = best
+        if bd > C.offPath then return nil, string.format("离录的路线 %.0f 码了，偏太多，停下", bd) end
+        local t = W.i                                                    -- 瞄的点：前面第一个离得够远的
+        while t < n and Dist(x, y, pts[t]) < C.look do t = t + 1 end
+        local p = pts[t]
+        local dx, dy = p.x - x, p.y - y
+        local dist = math.sqrt(dx * dx + dy * dy)
+        if t == n and dist <= C.arrive then return -1 end
+        local diff = Norm(W.Want(dx, dy) - f)
+        local deg = math.abs(math.deg(diff))
+        if W.turning then
+            if deg <= C.turnStop then W.turning = false end
+        elseif deg > C.turnStart then W.turning = true end
+        if W.turning then
+            W.fwdSince, W.seg = nil, nil
+            return (W.Turn(diff, f, now))
+        end
+        W.turnT = nil
+        -- 往前走。保险：两秒没挪动 = 卡住
+        if not W.fwdSince then W.fwdSince, W.fwdX, W.fwdY = now, x, y end
+        if now - W.fwdSince >= C.stuckSec then
+            if math.sqrt((x - W.fwdX) ^ 2 + (y - W.fwdY) ^ 2) < C.stuckDist then return nil, "按着前进两秒没挪动，卡住了" end
+            W.fwdSince, W.fwdX, W.fwdY = now, x, y
+        end
+        -- 方向关系还没定死的时候，边走边攒数据：每挪 1.5 码记一笔"朝向 / 实际方位"
+        if c.amb then
+            if not W.seg then W.seg = { x = x, y = y, f = f }
+            elseif Dist(x, y, W.seg) >= 1.5 then
+                local turn = Norm(f - W.seg.f)
+                if math.abs(turn) < math.rad(25) and #c.cal < 240 then
+                    c.cal[#c.cal + 1] = W.seg.f + turn / 2
+                    c.cal[#c.cal + 1] = math.atan2(y - W.seg.y, x - W.seg.x)
+                    local L = W.Learn(c.cal)
+                    if L and L.ok then
+                        if L.s ~= c.s or L.c ~= c.c then Say("取信：方向关系核对后改了，继续走。") end
+                        c.s, c.c, c.amb = L.s, L.c, L.amb
+                    end
+                end
+                W.seg = { x = x, y = y, f = f }
+            end
+        end
+        if deg > C.steer then
+            local left = ((diff > 0 and 1 or -1) * (c.turn or 1)) > 0
+            return left and K.fwdLeft or K.fwdRight
+        end
+        return K.fwd
+    end
+    -- 取信：一次动一封，等信箱更新了再动下一封。到付的不碰。
+    function W.TakeOne()
+        local free = 0
+        local get = (C_Container and C_Container.GetContainerNumFreeSlots) or GetContainerNumFreeSlots
+        for bag = 0, 4 do free = free + ((get and get(bag)) or 0) end
+        for i = (GetInboxNumItems and GetInboxNumItems() or 0), 1, -1 do
+            local _, _, _, _, money, cod, _, hasItem = GetInboxHeaderInfo(i)
+            if (cod or 0) == 0 then
+                if (money or 0) > 0 then TakeInboxMoney(i) return true end
+                if hasItem and free > 1 then AutoLootMailItem(i) return true end
+            end
+        end
+        return false, free
+    end
+    function W.Tick(elapsed)
+        if W.rec then return W.RecTick() end
+        if W.state == "idle" then
+            -- 自动出发：开着、拍卖行开着、别的都闲着、有新信、离上一趟够久
+            W.idleTick = (W.idleTick or 0) + elapsed
+            if W.idleTick < 5 then return end
+            W.idleTick = 0
+            local c = ForeverQuantDB and ForeverQuantDB.walk
+            if not (c and c.on) or not W.Ready() then return end
+            if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return end
+            if not (HasNewMail and HasNewMail()) then return end
+            if not W.Due(c, GetTime()) then return end
+            if W.TripsLastHour(GetTime()) >= (c.cap or W.CFG.cap) then return end
+            if not W.OthersIdle() then return end
+            local ok, why = W.Begin(false)
+            if not ok and why ~= W.saidWhy then W.saidWhy = why; Say("取信没出发：" .. why) end
+            return
+        end
+        local now = GetTime()
+        if UnitAffectingCombat and UnitAffectingCombat("player") then return W.Stop("进了战斗，停下") end
+        if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return W.Stop("角色死了，停下") end
+        if now - (W.startedAt or now) > W.CFG.maxSec then return W.Stop("这一趟超过 3 分钟还没走完，停下") end
+        if W.fail then local why = W.fail; W.fail = nil; return W.Stop(why) end
+        if W.state == "toMail" or W.state == "toAH" then
+            local x, y, f = W.Pos()
+            if not x or not f then return W.Stop("读不到位置，停下") end
+            local cmd, why = W.Steer(x, y, f, now)
+            -- 行车记录：每 0.2 秒记一笔（位置、朝向、走到第几个点、按的什么），/reload 后落盘，走错了拿它查
+            local c = ForeverQuantDB.walk
+            if c.log and now - (W.logAt or 0) >= 0.2 and #c.log < 900 then
+                W.logAt = now
+                c.log[#c.log + 1] = string.format("%.1f %.1f %.1f %.0f %d %s", now - W.startedAt, x, y, math.deg(f), W.i or 0, tostring(cmd))
+            end
+            if not cmd then return W.Stop(why) end
+            if cmd ~= -1 then W.Show(cmd) return end
+            W.Show(0)                                                     -- 到位：松开，换成转身 + 按互动键
+            W.state, W.tries, W.nextTry, W.scanOff, W.turnT = (W.state == "toMail") and "openMail" or "openAH", 0, now + 0.4, 0, nil
+            return
+        end
+        if W.state == "openMail" or W.state == "openAH" then
+            local c = ForeverQuantDB.walk
+            local open
+            if W.state == "openMail" then open = MailFrame and MailFrame:IsShown()
+            else open = AuctionHouseFrame and AuctionHouseFrame:IsShown() end
+            local _, _, f = W.Pos()
+            if not f then return W.Stop("读不到朝向，停下") end
+            local base = W.pts[#W.pts]
+            if open then
+                W.Show(0)
+                if W.scanOff ~= 0 then base.f = f end                    -- 换了个角度才打开的：记住这个朝向，下次直接用
+                if W.state == "openMail" then W.state, W.takeAt, W.took, W.quiet = "taking", now + 1.0, 0, now
+                else
+                    Say(string.format("取信回来了：拿了 %d 封，用时 %d 秒。", W.took or 0, now - (W.startedAt or now)))
+                    W.Stop(nil)
+                end
+                return
+            end
+            if W.cmd == W.CMD.interact then
+                if now >= W.sigOff then                                   -- 色块亮半秒 = 请按一次互动键，然后等两秒看开没开
+                    W.Show(0); W.nextTry = now + 2.0
+                    local k = W.tries                                     -- 没开的话下一次换个角度：+40、-40、+80、-80……
+                    W.scanOff = math.rad(W.CFG.scan) * math.ceil(k / 2) * ((k % 2 == 1) and 1 or -1)
+                end
+                return
+            end
+            if now < W.nextTry then W.Show(0) return end
+            if W.tries >= W.CFG.tries then
+                return W.Stop(W.state == "openMail" and "到了信箱跟前，转着圈按了一轮互动键也没打开信箱（站得不够近？重新 /fq walk rec 录一遍，贴近信箱再开）"
+                    or "回到拍卖师跟前，转着圈按了一轮互动键也没打开拍卖行（重新 /fq walk rec 录一遍）")
+            end
+            local df = Norm(base.f + W.scanOff - f)
+            if math.abs(df) > math.rad(W.CFG.faceTol) then W.Show((W.Turn(df, f, now))) return end
+            W.turnT = nil
+            W.tries, W.sigOff = W.tries + 1, now + 0.5
+            W.Show(W.CMD.interact)
+            return
+        end
+        if W.state == "taking" then
+            if not (MailFrame and MailFrame:IsShown()) then                 -- 信箱关了（走远了或被别的窗口顶掉）：就当取完
+                W.Leg("toAH") return
+            end
+            if now < W.takeAt then return end
+            local did, free = W.TakeOne()
+            if did then W.took, W.takeAt, W.quiet = W.took + 1, now + 0.6, now return end
+            if now - W.quiet < 2.5 then W.takeAt = now + 0.5 return end      -- 等信箱列表刷新，确认真没有了
+            if free and free <= 1 then Say("背包满了，信箱里剩下的下一趟再拿。") end
+            if CloseMail then CloseMail() end
+            W.staleN = W.Pending()                                           -- 这一趟取完还对不上的：不再为它们专门跑
+            local took = W.took
+            W.Leg("toAH")
+            W.took = took
+            return
+        end
+    end
+    W.ticker = CreateFrame("Frame")
+    W.ticker:SetScript("OnUpdate", function(_, elapsed) W.Tick(elapsed) end)
+    -- /fq walk ……
+    function W.Slash(arg)
+        local c = W.Cfg()
+        arg = string.lower(arg or "")
+        local sub, num = string.match(arg, "^(%a*)%s*(%d*)")
+        if sub == "rec" then
+            W.RecStart()
+        elseif sub == "go" then
+            local ok, why = W.Begin(true)
+            if not ok then Say("没出发：" .. tostring(why)) end
+        elseif sub == "stop" then
+            if W.rec then W.rec = nil; Say("不录了。") else W.Stop("你叫停了", true) end
+        elseif sub == "on" or sub == "off" then
+            if sub == "on" and not W.Ready() then return Say("路线还没录：开着拍卖行 /fq walk rec，然后走到信箱打开它。") end
+            c.on = sub == "on"
+            W.saidWhy = nil
+            Say("自动取信：" .. (c.on and string.format("开。拍卖行开着、手上没活、有新信时：有货等着取就去（连着买的并成一趟，两趟至少隔 %d 分钟）；只有货款时 %d 分钟去一趟；一小时最多 %d 趟。",
+                W.CFG.minGap, c.every or W.CFG.every, c.cap or W.CFG.cap) or "关。"))
+        elseif sub == "every" and tonumber(num) then
+            c.every = math.max(5, tonumber(num)); Say("没有货要取、只有货款时，" .. c.every .. " 分钟去一趟（有货要取随时去）。")
+        elseif sub == "cap" and tonumber(num) then
+            c.cap = math.max(1, tonumber(num)); Say("取信一小时最多 " .. c.cap .. " 趟。")
+        elseif sub == "ah" or sub == "mail" or sub == "via" or sub == "clear" then
+            Say("录路线换了做法：开着拍卖行 /fq walk rec，然后手动走到信箱打开它，就录好了。")
+        else
+            local len = 0
+            for i = 2, #(c.path or {}) do len = len + Dist(c.path[i - 1].x, c.path[i - 1].y, c.path[i]) end
+            Say(W.Ready() and string.format("取信：路线已录（%d 个点，%.0f 码%s）；自动%s。现在等着取的货 %d 件 %.0f 金（%s）；最近一小时去了 %d 趟（上限 %d）。", #c.path, len,
+                    c.amb and "，方向关系待第一趟核对" or "", c.on and "开" or "关", W.Pending(), select(2, W.Pending()), select(2, W.Due(c, GetTime())), W.TripsLastHour(GetTime()), c.cap or W.CFG.cap)
+                or "取信：路线|cffff6060还没录|r。")
+            Say("用法：/fq walk rec（开着拍卖行执行，然后走到信箱打开它） · go（走一趟试试） · stop · on | off · every 分钟数 · cap 每小时趟数")
+        end
+    end
+end
