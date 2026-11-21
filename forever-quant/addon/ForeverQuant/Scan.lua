@@ -1836,6 +1836,7 @@ do
             if cmd ~= -1 then W.Show(cmd) return end
             W.Show(0)                                                     -- 到位：松开，换成转身 + 按互动键
             W.state, W.tries, W.nextTry, W.scanOff, W.turnT = (W.state == "toMail") and "openMail" or "openAH", 0, now + 0.4, 0, nil
+            W.pWait, W.tradeSaid = 0, nil
             return
         end
         if W.state == "openMail" or W.state == "openAH" then
@@ -1864,6 +1865,15 @@ do
                 end
                 return
             end
+            -- 互动键会对准面前最近的东西：拍卖师、信箱旁边站着玩家时，按下去是向那个人发起交易，交易窗口还会挡住拍卖行。
+            -- 冒出交易窗口：关掉，过一会儿再按。
+            if TradeFrame and TradeFrame:IsShown() then
+                W.Show(0)
+                if CancelTrade then CancelTrade() end
+                if not W.tradeSaid then W.tradeSaid = true; Say("互动键点到了旁边的玩家，开出了交易窗口，已经关掉，接着试。") end
+                W.nextTry = now + 1.5
+                return
+            end
             if now < W.nextTry then W.Show(0) return end
             if W.tries >= W.CFG.tries then
                 return W.Stop(W.state == "openMail" and "到了信箱跟前，转着圈按了一轮互动键也没打开信箱（站得不够近？重新 /fq walk rec 录一遍，贴近信箱再开）"
@@ -1872,6 +1882,20 @@ do
             local df = Norm(base.f + W.scanOff - f)
             if math.abs(df) > math.rad(W.CFG.faceTol) then W.Show((W.Turn(df, f, now))) return end
             W.turnT = nil
+            -- 面前对准的是玩家：这一下不按（按了就是交易），等一秒看他走不走；等了 5 次还是他，换个角度
+            if UnitExists and UnitExists("softinteract") and UnitIsPlayer and UnitIsPlayer("softinteract") then
+                W.Show(0)
+                W.pWait = (W.pWait or 0) + 1
+                W.nextTry = now + 1.0
+                if W.pWait >= 5 then
+                    W.pWait = 0
+                    W.tries = W.tries + 1
+                    local k = W.tries
+                    W.scanOff = math.rad(W.CFG.scan) * math.ceil(k / 2) * ((k % 2 == 1) and 1 or -1)
+                end
+                return
+            end
+            W.pWait = 0
             W.tries, W.sigOff = W.tries + 1, now + 0.5
             W.Show(W.CMD.interact)
             return

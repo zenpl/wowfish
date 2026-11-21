@@ -23,6 +23,10 @@ function CreateFrame() return { SetSize = function() end, SetPoint = function() 
 UIParent = {}
 MailFrame = { IsShown = function() return MAILOPEN end }
 AuctionHouseFrame = { IsShown = function() return AHOPEN end }
+TradeFrame = { IsShown = function() return TRADEOPEN end }
+function CancelTrade() TRADEOPEN = false; CANCELLED = (CANCELLED or 0) + 1 end
+function UnitExists(u) return u == "softinteract" and SOFT ~= nil end
+function UnitIsPlayer(u) return u == "softinteract" and SOFT == "player" end
 function GetInboxNumItems() return #INBOX end
 function GetInboxHeaderInfo(i) local m = INBOX[i]; return nil, nil, "x", "y", m.money or 0, m.cod or 0, 3, m.item end
 function TakeInboxMoney(i) INBOX[i].money = 0; if not INBOX[i].item then table.remove(INBOX, i) end end
@@ -84,7 +88,10 @@ class World:
                     if ok:
                         g.MAILOPEN, g.AHOPEN = True, False
                 elif self.W.state == "openAH":
-                    g.AHOPEN = True
+                    if g.SOFT == "player":              # 面前是玩家：按下去开的是交易窗口
+                        g.TRADEOPEN = True
+                    else:
+                        g.AHOPEN = True
             self.held = new
         turn = {2: 1, 4: 1, 3: -1, 5: -1}.get(self.held, 0) * (-1 if self.keyflip else 1)
         if getattr(self, "noturn", False):
@@ -366,6 +373,45 @@ class WalkTest(unittest.TestCase):
         self.assertEqual(w.W.state, "idle")
         self.assertEqual(w.taps, 9)
         self.assertIn("没打开信箱", w.said()[-1])
+
+    def test_player_in_front_is_not_pressed(self):
+        """回到拍卖师跟前，面前对准的是玩家：不按互动键（按了就是交易）；他走开后再按，拍卖行照常打开。"""
+        w = World()
+        w.record(BEND)
+        w.to_start(BEND)
+        w.W.Begin(True)
+        for _ in range(60 * 150):
+            w.frame()
+            if w.W.state == "openAH":
+                break
+        self.assertEqual(w.W.state, "openAH")
+        taps = w.taps
+        w.g.SOFT = "player"
+        w.wait(4)
+        self.assertEqual(w.taps, taps)
+        self.assertFalse(w.g.TRADEOPEN)
+        w.g.SOFT = None
+        w.wait(6)
+        self.assertTrue(w.g.AHOPEN)
+        self.assertEqual(w.W.state, "idle")
+
+    def test_trade_window_is_closed(self):
+        """还是开出了交易窗口（按下去那一刻有人凑过来）：关掉它，接着把拍卖行打开。"""
+        w = World()
+        w.record(BEND)
+        w.to_start(BEND)
+        w.W.Begin(True)
+        for _ in range(60 * 150):
+            w.frame()
+            if w.W.state == "openAH":
+                break
+        w.g.TRADEOPEN = True
+        w.wait(1)
+        self.assertFalse(w.g.TRADEOPEN)
+        self.assertEqual(w.g.CANCELLED, 1)
+        w.wait(8)
+        self.assertTrue(w.g.AHOPEN)
+        self.assertEqual(w.W.state, "idle")
 
     def test_auto_start_conditions(self):
         w = World()
