@@ -1444,7 +1444,7 @@ do
     W.CMD = { fwd = 1, left = 2, right = 3, fwdLeft = 4, fwdRight = 5, interact = 6 }
     W.CFG = { arrive = 1.5, look = 4.0, step = 2.0, turnStart = 35, turnStop = 12, steer = 6, faceTol = 12,
               stuckSec = 2.0, stuckDist = 0.6, offPath = 8, maxSec = 180, startDist = 10, every = 20, minGap = 3, settle = 45, cap = 12, tries = 9, scan = 40,
-              recSec = 300, recMax = 250 }
+              recSec = 300, recMax = 250, fails = 3, retrySec = 60, hitch = 0.25 }
     local function Say(msg) print("|cff55ccffFQ|r " .. msg) end
     function W.Cfg()
         ForeverQuantDB.walk = ForeverQuantDB.walk or {}
@@ -1477,13 +1477,48 @@ do
         end
         if cmd == 0 then W.frame:Hide() else W.tex:SetColorTexture(0, 1, cmd * 30 / 255, 1); W.frame:Show() end
     end
-    function W.Stop(why, keepOn)
+    -- 停手。why = nil：正常走完。keepOn：人叫停的，开关不动。
+    -- 其余是出了岔子：不再一次就把开关关死（半夜没人在，一关就是一整夜）——过一分钟自己接着走回拍卖师（W.Resume），
+    -- 连着 3 趟都没走成才关。hard（进战斗、死了、离路线太远接不上）：等不来的，直接关。
+    function W.Stop(why, keepOn, hard)
         local was = W.state
         W.state, W.pts, W.i, W.rec = "idle", nil, nil, nil
         W.Show(0)
-        if why then Say("取信：" .. why .. (keepOn and "" or "。自动取信已关掉，查明原因后 /fq walk on 再开。")) end
-        if why and not keepOn then W.Cfg().on = false end
+        if not why then W.failN, W.retryAt = 0, nil
+        elseif keepOn then W.retryAt = nil; Say("取信：" .. why)
+        else
+            local c = W.Cfg()
+            W.failN = (W.failN or 0) + 1
+            if hard or W.failN >= W.CFG.fails or not c.on then
+                c.on, W.retryAt, W.failN = false, nil, 0
+                Say("取信：" .. why .. (hard and "" or "（连着 " .. W.CFG.fails .. " 次没走成）") .. "。自动取信已关掉，查明原因后 /fq walk on 再开。")
+            else
+                W.retryAt = GetTime() + W.CFG.retrySec
+                Say("取信：" .. why .. string.format("。%d 秒后自己再试（第 %d 次，连着 %d 次不成才关掉自动取信）。", W.CFG.retrySec, W.failN, W.CFG.fails))
+            end
+        end
         return was
+    end
+    -- 上一趟半路停了：从现在站的地方顺着录的路线走回拍卖师，把拍卖行重新打开。离路线太远就不走（返回 false）。
+    function W.Resume()
+        local c = W.Cfg()
+        if W.Busy() or W.rec or not W.Ready() then return false, "现在走不了" end
+        local x, y, f = W.Pos()
+        if not x or not f then return false, "读不到角色的位置或朝向" end
+        if UnitAffectingCombat and UnitAffectingCombat("player") then return false, "在战斗中" end
+        if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return false, "角色死了" end
+        local bi, bd = 1, math.huge
+        for i = 1, #c.path do
+            local d = Dist(x, y, c.path[i])
+            if d < bd then bi, bd = i, d end
+        end
+        if bd > W.CFG.offPath then return false, string.format("离录的路线 %.0f 码，接不上", bd) end
+        W.startedAt = GetTime()
+        W.Leg("toAH")
+        W.i = #c.path - bi + 1
+        if c.log and #c.log < 900 then c.log[#c.log + 1] = string.format("resume %.1f %.1f %d", x, y, W.i) end
+        Say("取信：从停下的地方走回拍卖师。")
+        return true
     end
     function W.Ready()
         local c = W.Cfg()
@@ -1755,6 +1790,17 @@ do
             W.idleTick = 0
             local c = ForeverQuantDB and ForeverQuantDB.walk
             if not (c and c.on) or not W.Ready() then return end
+            if W.retryAt then                                             -- 上一趟半路停了：到点先把人带回拍卖师跟前
+                if GetTime() < W.retryAt then return end
+                W.retryAt = nil
+                if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then
+                    local A = ForeverQuantAction
+                    if A and A.Online and not A.Online() then W.retryAt = GetTime() + W.CFG.retrySec return end   -- 电脑端没连上：等它
+                    local ok, why = W.Resume()
+                    if not ok then W.Stop(why, false, true) end
+                    return
+                end
+            end
             if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return end
             if not (HasNewMail and HasNewMail()) then return end
             if not W.Due(c, GetTime()) then return end
@@ -1765,8 +1811,15 @@ do
             return
         end
         local now = GetTime()
-        if UnitAffectingCombat and UnitAffectingCombat("player") then return W.Stop("进了战斗，停下") end
-        if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return W.Stop("角色死了，停下") end
+        -- 游戏卡了一下（关信箱那一瞬间常卡一两秒）：这段时间人没动、也没转，不能算进"按了多久还没反应"里——把几个计时起点往后挪同样长
+        if elapsed and elapsed > W.CFG.hitch then
+            if W.fwdSince then W.fwdSince = W.fwdSince + elapsed end
+            if W.spinT then W.spinT = W.spinT + elapsed end
+            if W.turnT then W.turnT = W.turnT + elapsed end
+            if W.startedAt then W.startedAt = W.startedAt + elapsed end
+        end
+        if UnitAffectingCombat and UnitAffectingCombat("player") then return W.Stop("进了战斗，停下", false, true) end
+        if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return W.Stop("角色死了，停下", false, true) end
         if now - (W.startedAt or now) > W.CFG.maxSec then return W.Stop("这一趟超过 3 分钟还没走完，停下") end
         if W.fail then local why = W.fail; W.fail = nil; return W.Stop(why) end
         if W.state == "toMail" or W.state == "toAH" then
@@ -1857,7 +1910,7 @@ do
         elseif sub == "on" or sub == "off" then
             if sub == "on" and not W.Ready() then return Say("路线还没录：开着拍卖行 /fq walk rec，然后走到信箱打开它。") end
             c.on = sub == "on"
-            W.saidWhy = nil
+            W.saidWhy, W.failN, W.retryAt = nil, 0, nil
             Say("自动取信：" .. (c.on and string.format("开。拍卖行开着、手上没活、有新信时：有货等着取就去（连着买的并成一趟，两趟至少隔 %d 分钟）；只有货款时 %d 分钟去一趟；一小时最多 %d 趟。",
                 W.CFG.minGap, c.every or W.CFG.every, c.cap or W.CFG.cap) or "关。"))
         elseif sub == "every" and tonumber(num) then

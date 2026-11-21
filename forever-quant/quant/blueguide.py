@@ -207,7 +207,7 @@ def weapons(tips, gdb):
     out = []
     for iid, text in tips.items():
         g, d = gdb.get(iid), blue.parse_tip(text)
-        if not d or not g or g["q"] != 3:
+        if not d or not g or g["q"] not in (3, 4):                     # 蓝武和紫武放一起比
             continue
         d["id"], d["req"] = iid, d["req"] or g["req"]
         d["bop"] = "拾取后绑定" in text

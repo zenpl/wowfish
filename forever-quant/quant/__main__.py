@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 from . import backtest, collector, config, database, disenchant, export_lua, gear, goods, inbox, ledger, questiedb, risk, strategies, tod, watch, wave, blue as bluemod
-from . import realized as real, guard, tags, news, blueguide, specrule
+from . import realized as real, guard, tags, news, blueguide, specrule, bluearmor
 from .config import gold
 
 
@@ -193,21 +193,24 @@ def cmd_gear(cfg, db, a):
             vdb = questiedb.VendorDB(cfg)
     except Exception as e:
         print(f"读取 QuestieDB 失败（{e}），无法判断哪些配方商人有卖")
-    faction = "A" if "alliance" in cfg["market"]["id"] else "H"
-    all_recs = gear.recipe_resale(db, cur["id"], cfg["strategy"], spd, vendor_db=vdb, faction=faction)
+    # 配方：只看掉落的（两边商人都不卖的），在拍卖行低买高卖。商人买得到的不再跟（玩家 2026-11-20 定的）。
+    recs = []
     n_rec = db.execute("SELECT COUNT(*) c FROM recipes WHERE scan_id=?", (cur["id"],)).fetchone()["c"]
-    recs = [r for r in all_recs if r["source"] == "vendor"] if vdb else all_recs
-    n_none = sum(1 for r in all_recs if r["source"] == "none")
-    n_unk = sum(1 for r in all_recs if r["source"] == "unknown")
-    print(f"\n配方倒卖（商人买 → 拍卖行卖）：在售配方 {n_rec} 种，拍卖行价明显高于估算商人卖价的 {len(all_recs)} 种")
-    if vdb:
-        print(f"   按本机 QuestieDB 核对：本阵营商人有卖 {len(recs)} 种；没有商人卖（掉落/制造）{n_none} 种，已剔除；数据库里查不到 {n_unk} 种，已剔除。")
-    if recs:
-        print("   进价按「商人收购价 x4」估算，以商人实际卖价为准；部分配方商人限量，卖完要等补货。")
-        print(f"   {'配方':<28}{'专业':<5}{'估算进价':>10}{'拍卖最低':>10}{'每张净赚':>10}{'在售':>5}{'日销':>7}  去哪买")
-        for r in recs[:a.top]:
-            sp = f"{r['sold_per_day']:.1f}" if r["sold_per_day"] is not None else "?"
-            print(f"   {r['name'][:26]:<28}{r['profession']:<5}{gold(r['cost']):>11}{gold(r['min_price']):>11}{gold(r['net']):>11}{r['quantity']:>5}{sp:>7}  {r['vendors']}")
+    if vdb and snap:
+        def _detail(iid):
+            time.sleep(0.15)
+            return collector.fetch_detail(cfg, db, iid)
+        try:
+            recs, n_vendor, n_wait = gear.recipe_drops(db, cur["id"], snap["id"], cfg["strategy"], vdb, _detail)
+            print(f"\n掉落配方（拍卖行低买高卖）：在售配方 {n_rec} 种，其中商人有卖的 {n_vendor} 种不看；掉落的里一周中位价 1 金以上、日销 1 张以上、有一周行情的 {len(recs)} 种"
+                  + (f"；另有 {n_wait} 种这次没拉到行情（一次最多拉 100 种，或者行情站拒了），下一轮接着拉" if n_wait else ""))
+            print(f"   {'配方':<28}{'专业':<5}{'现在最低':>10}{'进货线':>10}{'平时卖':>10}{'净赚':>10}{'在售':>5}{'日销':>7}  结论")
+            for r in recs[:a.top]:
+                print(f"   {r['name'][:26]:<28}{r['profession']:<5}{gold(r['min_price']):>11}{gold(r['low']):>11}{gold(r['typ']):>11}{gold(r['net']):>11}{r['quantity']:>5}{r['sold_per_day']:>7.1f}  {r['verdict']}")
+        except Exception as e:
+            print(f"掉落配方分析跳过：{e}")
+    else:
+        print("\n掉落配方：没有 QuestieDB（分不出哪些是商人卖的）或没有行情快照，这次不出配方。")
     de_ops, de_export = [], None
     try:
         mats, mats_at = collector.fetch_materials(cfg)
@@ -410,11 +413,17 @@ def _blue(cfg, db, snap):
             # 要读面板的武器：42 级以下的蓝色和绿色武器全部（不管拍卖行现在有没有货），插件把提示文字存下来，
             # 电脑端拿来比"这把蓝武比同等级段的绿武好多少"
             gdb = bluemod.gear_db(cfg)
-            b["ref_ids"] = sorted(i for i, v in gdb.items() if v["cls"] == 2 and v["q"] in (2, 3) and 5 <= v["req"] <= 49)
+            # 蓝色防具也读（2026-11-20 起蓝装另开一页做防具）：它的需求指数只在蓝色防具之间比，绿色防具不用读
+            b["ref_ids"] = sorted(i for i, v in gdb.items() if 5 <= v["req"] <= 49
+                                  and ((v["cls"] == 2 and v["q"] in (2, 3, 4)) or (v["cls"] == 4 and v["q"] == 3)))
             # 需求指数：按职业的用法给每把蓝武打分（面板来自游戏里读到的提示文字；还没读到就没有）
             sv = gear.find_saved_variables(cfg)
             tips = bluemod.read_tips(sv) if sv else {}
             b["guide"], b["need"] = _blue_guide(cfg, tips, gdb)
+            mid = str((cfg.get("market") or {}).get("id", ""))
+            other = "（联盟）" if ".horde." in mid else ("（部落）" if ".alliance." in mid else "")
+            b["need"] = dict(b["need"] or {})
+            b["need"].update(bluearmor.demand(tips, gdb, blueguide.sources(cfg)[0], skip_side=other, wts=blueguide.weights(cfg)))
             if not b["need"]:                              # 2026-11-18 那次导出就是这样：没有需求指数，所有蓝武都掉了一两档，买入线全压低了
                 print("注意：蓝武的需求指数没算出来（面板提示文字或天赋权重没读到），这次所有蓝武的档位都会偏低。")
         return b

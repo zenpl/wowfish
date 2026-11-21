@@ -1093,5 +1093,97 @@ L.execute("""
     H1, H1N = rows[1] and rows[1].item_id, rows[1] and rows[1].name
     ForeverQuantDB.goods.lots = old; ForeverQuantDebugTod.cache = nil""")
 check("大宗页：手里有的货排在最上面，名字前标件数", g.H1 == 11370 and "[持235]" in str(g.H1N) and "黑铁矿石" in str(g.H1N))
+# 蓝甲页：防具只在蓝甲页，武器只在蓝武页；两页的「买」数各算各的
+L.execute("""
+    local B = ForeverQuantRecommendations.blue
+    B.guide = nil
+    table.insert(B.items, { item_id = 801, name = '测试蓝鞋', armor = true, kind = '布甲', req = 20, ilvl = 25, cur = 30000, qty = 2, typ = 30000, low = 25000, high = 35000, recent = 30000, spd = 8, points = 90, snipe = '走量', line = 16500, ref = 30000, tier = 'B', need = 3, who = '法师/术士脚' })
+    table.insert(B.items, { item_id = 802, name = '测试蓝斧', kind = '单手斧', req = 20, ilvl = 25, cur = 30000, qty = 2, typ = 30000, low = 25000, high = 35000, recent = 30000, spd = 8, points = 90, snipe = '走量', line = 16500, ref = 30000, tier = 'B' })
+    local function names(kind)
+        ForeverQuantDB.blueKind = kind
+        ForeverQuantDebugGo("blue")
+        local t = {}
+        for _, r in ipairs(ForeverQuantRecommendations.blueRows or {}) do t[r.name] = true end
+        return t
+    end
+    local a, w = names("armor"), names(nil)
+    ARMOR_OK = a['测试蓝鞋'] and not a['测试蓝斧'] and w['测试蓝斧'] and not w['测试蓝鞋']
+    local e = ForeverQuantPool.BlueEntries()
+    ARMOR_ENT = e[801] and e[801].kn.armor == true and e[802] and not e[802].kn.armor
+    table.remove(B.items); table.remove(B.items)
+    ForeverQuantLedger.blueNames = nil
+    ForeverQuantDebugGo("gear")""")
+check("蓝甲页只列防具、蓝武页只列武器", g.ARMOR_OK)
+check("防具和武器进同一份扫货名单，防具带着标记", g.ARMOR_ENT)
+# 掉落配方：现价不高于进货线、按平时价卖还赚一成半 = 可以进
+L.execute("""
+    local J = ForeverQuantModes.RecipeJudge
+    local a = { typ = 60000, low = 45000, min_price = 40000, sold_per_day = 4 }; J(a)
+    local b = { typ = 60000, low = 45000, min_price = 48000, sold_per_day = 4 }; J(b)
+    local c = { typ = 60000, low = 45000, min_price = 56000, sold_per_day = 4 }; J(c)
+    local d = { typ = 60000, low = 45000, min_price = 0, sold_per_day = 4 }; J(d)
+    RJ = (a.vtext:find("可以进") and b.vtext:find("偏低") and c.vtext:find("等") and d.vtext:find("没货")) and a.net == 17000
+        and a.vkey > b.vkey and b.vkey > c.vkey and c.vkey > d.vkey
+    ForeverQuantDebugGo("recipe"); ForeverQuantDebugGo("gear")""")
+check("掉落配方的结论和排序：可以进 > 偏低 > 等 > 没货", g.RJ)
+# 紫武单把上限 50 金，蓝武还是按档（A 档 8 金）
+L.execute("""
+    local P = ForeverQuantPool
+    local old = ForeverQuantDB.blueBudget
+    P.SetBudget(200); P.blueHeldAt = nil
+    E1 = P.BudgetOk("A", 400000, true) == true
+    E2 = P.BudgetOk("A", 510000, true) == false
+    E3 = P.BudgetOk("A", 400000) == false and P.BudgetOk("A", 70000) == true
+    P.SetBudget(old or 30)""")
+check("紫武单把上限 50 金（40 金能买、51 金不买）；蓝武 A 档还是 8 金", g.E1 and g.E2 and g.E3)
+# 掉落配方买回来在包里：自动排进待上架，目标价 = 平时卖；只认账上从拍卖行买的那几张
+L.execute("""
+    local T, DB = ForeverQuantTrade, ForeverQuantDB
+    local oldL, oldH, oldLink, oldSlots = DB.ledger, DB.holdings, C_Container.GetContainerItemLink, C_Container.GetContainerNumSlots
+    table.insert(ForeverQuantRecommendations.recipes, { item_id = 7777, name = '图样：测试', profession = '裁缝', cost = 0, min_price = 20000, net = 0, quantity = 3, sold_per_day = 5, typ = 60000, low = 45000, vendors = {} })
+    T.recipeById = nil
+    DB.ledger = { NOW - 600 .. "|BUY|7777|0|1|20000|图样：测试|", NOW - 500 .. "|BUY|7777|0|1|22000|图样：测试|" }
+    DB.holdings = {}
+    local bag = {}
+    C_Container.GetContainerNumSlots = function(b) return b == 0 and 4 or 0 end
+    C_Container.GetContainerItemLink = function(b, s) return b == 0 and bag[s] or nil end
+    local link = "|cffffffff|Hitem:7777::::::::22:::::|h[图样：测试]|h|r"
+    R0 = T.AdoptRecipes()                                   -- 还在邮箱里：不认
+    bag[1] = link
+    R1 = T.AdoptRecipes(); H1 = #DB.holdings; TG = DB.holdings[1] and DB.holdings[1].target; CS = DB.holdings[1] and DB.holdings[1].cost
+    R2 = T.AdoptRecipes()                                   -- 再来一遍不重复认
+    bag[2] = link; bag[3] = link                            -- 包里 3 张，账上只买过 2 张：只认 2 张
+    R3 = T.AdoptRecipes(); H3 = #DB.holdings
+    DB.ledger = { NOW - 600 .. "|BUY|7778|0|1|20000|别的东西|" }; DB.holdings = {}
+    R4 = T.AdoptRecipes()                                   -- 账上没买过这张配方：包里有也不动
+    DB.ledger, DB.holdings, C_Container.GetContainerItemLink, C_Container.GetContainerNumSlots = oldL, oldH, oldLink, oldSlots
+    table.remove(ForeverQuantRecommendations.recipes); T.recipeById = nil""")
+check("掉落配方：到了包里才认领，目标价是平时卖，成本是买入价", g.R0 == 0 and g.R1 == 1 and g.H1 == 1 and g.TG == 60000 and g.CS == 21000)
+check("掉落配方：不重复认领；账上买过几张就最多认几张；账上没买过的不动", g.R2 == 0 and g.R3 == 1 and g.H3 == 2 and g.R4 == 0)
+# 掉落配方自动买：点了名的才进名单；比买入线便宜的才细查；合计 20 金封顶；单张按 C 档上限
+L.execute("""
+    local P, R = ForeverQuantPool, ForeverQuantRecommendations.recipes
+    table.insert(R, { item_id = 7801, name = '配方：点名', profession = '炼金', cost = 0, min_price = 30000, net = 0, quantity = 9, sold_per_day = 9, typ = 40000, low = 30000, vendors = {}, snipe = true, line = 18000, ref = 40000 })
+    table.insert(R, { item_id = 7802, name = '配方：没点名', profession = '炼金', cost = 0, min_price = 30000, net = 0, quantity = 9, sold_per_day = 2, typ = 40000, low = 30000, vendors = {} })
+    local e = P.RecipeEntries()
+    RE1 = e[7801] ~= nil and e[7801].kn.recipe == true and e[7801].kn.tier == "C" and e[7802] == nil
+    local function mk(id, price) return { itemKey = { itemID = id, itemSuffix = 0, itemLevel = 0 }, minPrice = price } end
+    RE2 = #P.RecipeResults({ mk(7801, 25000), mk(7802, 100) }) == 0
+    local q = P.RecipeResults({ mk(7801, 25000), mk(7801, 15000) })
+    RE3 = #q == 1 and q[1].kn.id == 7801 and q[1].low == 15000
+    local old = ForeverQuantDB.blueBudget
+    P.SetBudget(200); P.blueHeldAt = nil
+    RE4 = P.BudgetOk("C", 20000, nil, true) == true and P.BudgetOk("C", 30000, nil, true) == false
+    P.blueSpent = { A = 0, B = 0, C = 0, all = 190000, recipe = 190000 }; P.blueHeldAt = GetTime()
+    RE5 = P.BudgetOk("C", 20000, nil, true) == false and P.BudgetOk("C", 20000) == true
+    P.blueHeldAt = nil; P.SetBudget(old or 30)
+    P.bq, P.bqTurn = nil, nil
+    local saved = P.BlueEntries
+    P.BlueEntries = function() return {} end
+    RE6 = P.StartBlue(false) == true and P.bq.recipe == true          -- 只有配方要盯：那一遍就扫配方
+    P.bq, P.BlueEntries = nil, saved
+    table.remove(R); table.remove(R); P.recipeIds = nil""")
+check("配方自动买：只有点了名的进名单，C 档；比买入线贵的不细查，便宜的细查", g.RE1 and g.RE2 and g.RE3)
+check("配方自动买：单张 2 金 50 银封顶；配方合计 20 金封顶（不影响蓝装）；扫货那一遍会轮到配方", g.RE4 and g.RE5 and g.RE6)
 print("全部通过" if ok else "有失败项")
 sys.exit(0 if ok else 1)

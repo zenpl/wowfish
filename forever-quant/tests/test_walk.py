@@ -92,6 +92,11 @@ class World:
         self.move(dt, self.held in (1, 4, 5), turn)
         self.trace.append((g.PX, g.PY, self.held))
 
+    def wait(self, sec):
+        """不管走没走完，过这么多秒。"""
+        for _ in range(int(sec * 60)):
+            self.frame()
+
     def run(self, sec):
         for _ in range(int(sec * 60)):
             self.frame()
@@ -248,7 +253,82 @@ class WalkTest(unittest.TestCase):
         w.run(20)
         self.assertEqual((w.W.state, w.W.cmd), ("idle", 0))
         self.assertIn("卡住", w.said()[-1])
+
+    def test_failure_resumes_instead_of_switching_off(self):
+        """半路卡住：开关不关，一分钟后自己从停下的地方走回拍卖师、重新打开拍卖行。"""
+        w = World()
+        w.record(BEND)
+        w.g.ForeverQuantDB.walk.on = True
+        w.to_start(BEND, f=0)
+        w.W.Begin(True)
+        w.run(3)
+        w.wall = True
+        w.run(10)
+        self.assertEqual(w.W.state, "idle")
+        self.assertIn("自己再试", w.said()[-1])
+        self.assertTrue(w.g.ForeverQuantDB.walk.on)
+        self.assertGreater(w.g.PX, 5)
+        w.wall, w.g.AHOPEN = False, False
+        w.wait(120)
+        self.assertEqual(w.W.state, "idle")
+        self.assertTrue(w.g.AHOPEN, w.said()[-3:])
+        self.assertLess(math.hypot(w.g.PX, w.g.PY), 1.6)
+        self.assertTrue(w.g.ForeverQuantDB.walk.on)
+
+    def test_frame_hitch_is_not_a_failure(self):
+        """关信箱那一下游戏会卡一两秒（画面不动、人也不动）：不能当成卡住或转不动身。路上随便哪儿卡都一样。"""
+        w = World()
+        w.record(BEND)
+        w.g.ForeverQuantDB.walk.on = True
+        w.L.execute("INBOX = { { item = true } }")
+        w.to_start(BEND)
+        self.assertTrue(w.W.Begin(True) is True)
+        seen, hitches = None, 0
+        for _ in range(150 * 60):
+            w.frame()
+            st = w.W.state
+            if st == "idle":
+                break
+            if (seen == "taking" and st == "toAH") or (st in ("toMail", "toAH") and len(w.trace) % 240 == 0):
+                for _ in range(3):                                       # 连着三帧、每帧卡 0.7 秒
+                    w.g.NOW += 0.7
+                    w.W.Tick(0.7)
+                hitches += 1
+            seen = st
+        self.assertIn("取信回来了", w.said()[-1])
+        self.assertGreater(hitches, 2)
+        self.assertTrue(w.g.AHOPEN)
+
+    def test_three_failures_switch_off(self):
+        w = World()
+        w.record(BEND)
+        w.g.ForeverQuantDB.walk.on = True
+        w.to_start(BEND, f=0)
+        w.W.Begin(True)
+        w.run(3)
+        w.wall, w.g.AHOPEN = True, False
+        w.wait(400)
+        self.assertEqual(w.W.state, "idle")
         self.assertFalse(w.g.ForeverQuantDB.walk.on)
+        self.assertIn("连着 3 次", w.said()[-1])
+        n = len(w.said())
+        w.wait(200)
+        self.assertEqual(len(w.said()), n)                               # 关了就不再动
+
+    def test_resume_refuses_far_from_route(self):
+        w = World()
+        w.record(BEND)
+        w.g.ForeverQuantDB.walk.on = True
+        w.to_start(BEND, f=0)
+        w.W.Begin(True)
+        w.run(3)
+        w.wall = True
+        w.run(10)
+        w.wall, w.g.AHOPEN, w.g.PY = False, False, 40
+        w.wait(90)
+        self.assertEqual(w.W.state, "idle")
+        self.assertFalse(w.g.ForeverQuantDB.walk.on)
+        self.assertIn("接不上", w.said()[-1])
 
     def test_turn_key_dead_stops(self):
         """转向键不起作用（人不转身）：一秒半就停，不会一直按着。"""

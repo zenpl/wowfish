@@ -18,6 +18,8 @@ from . import collector
 
 SUB = {0: "单手斧", 1: "双手斧", 2: "弓", 3: "枪械", 4: "单手锤", 5: "双手锤", 6: "长柄", 7: "单手剑", 8: "双手剑",
        10: "法杖", 13: "拳套", 15: "匕首", 16: "投掷", 18: "弩", 19: "魔杖"}
+ARMOR_SUB = {0: "首饰", 1: "布甲", 2: "皮甲", 3: "锁甲", 4: "板甲", 6: "盾牌"}
+CACHE_VER = 3                           # 2 = 名单里加了蓝色防具（armor = True）；3 = 武器里加了紫色的（epic = True）
 CACHE = Path(__file__).resolve().parent.parent / "data" / "blue_cache.json"
 
 
@@ -48,7 +50,7 @@ def build(cfg, db, snapshot_id, max_req=39, max_age_hours=6, fetch=None, now=Non
     if fetch is None and CACHE.exists():
         try:
             c = json.loads(CACHE.read_text(encoding="utf-8"))
-            if now - c.get("at", 0) < max_age_hours * 3600 and c.get("market") == cfg["market"]["id"]:
+            if now - c.get("at", 0) < max_age_hours * 3600 and c.get("market") == cfg["market"]["id"] and c.get("v") == CACHE_VER:
                 return c["blue"]
         except (ValueError, KeyError):
             pass
@@ -61,7 +63,8 @@ def build(cfg, db, snapshot_id, max_req=39, max_age_hours=6, fetch=None, now=Non
     items = []
     for iid, q in quotes.items():
         g = gdb.get(iid)
-        if not g or g["cls"] != 2 or g["q"] != 3 or g["req"] > max_req or q["min_buyout"] <= 0:
+        # 武器：蓝色和紫色都看（玩家 2026-11-20 要的，紫武就那么几把，和蓝武一样逐件看）；防具只看蓝色
+        if not g or g["cls"] not in (2, 4) or g["q"] not in ((3, 4) if g["cls"] == 2 else (3,)) or g["req"] > max_req or q["min_buyout"] <= 0:
             continue
         try:
             d = fetch(iid)
@@ -74,11 +77,13 @@ def build(cfg, db, snapshot_id, max_req=39, max_age_hours=6, fetch=None, now=Non
         typ, low, high, n, recent = pr
         last = (d.get("latest") or {})
         lmed = int(last.get("median") or 0)              # 此刻全部挂单的中位价：大家现在都挂多少
-        items.append(dict(lmed=lmed, item_id=iid, name=g["name"], kind=SUB.get(g["sub"], "武器"), req=g["req"], ilvl=g["ilvl"],
+        armor = g["cls"] == 4
+        items.append(dict(lmed=lmed, item_id=iid, name=g["name"], armor=armor, epic=g["q"] == 4, req=g["req"], ilvl=g["ilvl"],
+                          kind=ARMOR_SUB.get(g["sub"], "防具") if armor else SUB.get(g["sub"], "武器"),
                           cur=q["min_buyout"], qty=q["quantity"], typ=typ, low=low, high=high, recent=recent, spd=q["sold_per_day"] or 0, points=n))
     blue = dict(at=int(now), items=items)
     if items:
-        CACHE.write_text(json.dumps(dict(at=now, market=cfg["market"]["id"], blue=blue), ensure_ascii=False), encoding="utf-8")
+        CACHE.write_text(json.dumps(dict(at=now, v=CACHE_VER, market=cfg["market"]["id"], blue=blue), ensure_ascii=False), encoding="utf-8")
     return blue
 
 
@@ -125,7 +130,11 @@ def snipe(items, watch=(), need=None, min_typ=10000):
     out = {}
     for it in items:
         nd = (need.get(it["item_id"]) or {}).get("need")
+        if it.get("armor") and nd is None:                # 防具还没读到面板、算不出需求指数的：先不盯，不能光凭走量就自动买
+            continue
         tier = sweep_tier(it, nd)
+        if it.get("armor") and tier == "A":                # 防具的指数是 2026-11-20 新做的，还没拿我们自己的成交核对过：先最多给到 B 档
+            tier = "B"
         if it["name"] in named:
             tier = tier if tier in ("A", "B") else "B"
         if not tier or (it["typ"] < min_typ and it["name"] not in named):

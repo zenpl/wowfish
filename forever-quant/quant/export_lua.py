@@ -54,7 +54,7 @@ def blue_lines(blue):
     lines = ["    blue = {", f"        at = {int(blue['at'])},", "        items = {"]
     for r in blue["items"]:
         sn = pick.get(r["item_id"])
-        extra = [f"ilvl = {r.get('ilvl') or 0}"] + ([f"snipe = {lua_str(sn[0])}", f"line = {sn[1]}", f"ref = {sn[2]}", f"tier = {lua_str(sn[3])}"] if sn else [])
+        extra = [f"ilvl = {r.get('ilvl') or 0}"] + (["armor = true"] if r.get("armor") else []) + (["epic = true"] if r.get("epic") else []) + ([f"snipe = {lua_str(sn[0])}", f"line = {sn[1]}", f"ref = {sn[2]}", f"tier = {lua_str(sn[3])}"] if sn else [])
         nd = (blue.get("need") or {}).get(r["item_id"])
         if nd:
             extra += [f"need = {nd['need']}", f"who = {lua_str(nd['who'])}", f"why = {lua_str(nd['why'].replace(chr(10), ' ## '))}"]
@@ -226,6 +226,8 @@ def export(orders, names, market, generated_at, prices_at, path=OUT, recipes=Non
             f"item_id = {r['item_id']}", f"name = {lua_str(r['name'])}", f"profession = {lua_str(r['profession'])}",
             f"cost = {r['cost']}", f"min_price = {r['min_price']}", f"net = {r['net']}",
             f"quantity = {r['quantity']}", f"sold_per_day = {spd}",
+            f"typ = {r.get('typ') or 0}", f"low = {r.get('low') or 0}", f"verdict = {lua_str(r.get('verdict') or '')}",
+            *([f"snipe = true", f"line = {r['line']}", f"ref = {r['ref']}"] if r.get("snipe") else []),
             "vendors = { " + ", ".join(
                 "{ " + ", ".join([f"map = {v.get('map') or 0}", f"x = {v['x'] if v.get('x') is not None else 0}",
                                   f"y = {v['y'] if v.get('y') is not None else 0}", f"zone = {lua_str(v['zone'])}",

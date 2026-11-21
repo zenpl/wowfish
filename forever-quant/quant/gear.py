@@ -3,6 +3,7 @@
 数据来自游戏内 /fq scan（插件读取拍卖行挂单，带后缀）。假设：同一类装备，热门后缀
 （比如皮甲的"猴之"）卖得比冷门后缀贵得多；把热门后缀按冷门价挂出来的单子就是机会。
 """
+import json
 import os
 import re
 import time
@@ -299,6 +300,79 @@ def recipe_resale(db, scan_id, s, sold_per_day=None, min_net=100, min_roi=0.15, 
         return (spd >= 0.5, x["net"] * min(spd, 20) if spd >= 0.5 else x["net"])
     out.sort(key=key, reverse=True)
     return out
+
+
+RECIPE_SNIPE_SPD, RECIPE_SNIPE_FRAC = 5.0, 0.45
+RECIPE_CACHE = Path(__file__).resolve().parent.parent / "data" / "recipe_cache.json"
+
+
+def recipe_drops(db, scan_id, snapshot_id, s, vendor_db, fetch, min_typ=10000, min_spd=1.0, max_age_hours=24, max_fetch=100, now=None, cache=RECIPE_CACHE):
+    """只能靠掉落拿到的配方（两边阵营的商人都不卖的），在拍卖行低买高卖。商人买得到的一律不看（玩家 2026-11-20 定的）。
+
+    和蓝武同一套看法（blue.profile / blue.judge）：平时卖 = 一周每小时最低价的中位，进货线 = 下四分位。
+    行情站上一周中位价不到 min_typ（1 金）、日销不到 min_spd 的不看（赚头薄或走不动）；过了这一关的才去拉一周序列。
+    fetch(item_id) -> 行情站的明细。一周序列按物品缓存 max_age_hours 小时；一次最多新拉 max_fetch 种（值钱走量的先拉），
+    行情站一报错就停——2026-11-20 第一次跑，接在蓝装那两百多次请求后面又连拉两百多种，后面的全被拒了。没拉到的下一轮接着拉。
+    返回 (名单, 商人有卖的种数, 还没拉到行情的种数)。QuestieDB 里查不到的配方算"掉落"，标 unknown。
+    """
+    from . import blue
+    now = now or time.time()
+    try:
+        cached = json.loads(cache.read_text(encoding="utf-8")) if cache and cache.exists() else {}
+    except ValueError:
+        cached = {}
+    quotes = {r["item_id"]: r for r in db.execute("SELECT * FROM quotes WHERE snapshot_id=?", (snapshot_id,))}
+    cand, n_vendor = [], 0
+    # 哪些物品是配方：游戏里历次全量扫描见过的都算（不只最近一次——那一次可能是一周前的）。现价和在售数量用行情站的。
+    for r in db.execute("SELECT item_id, subclass_id, name, MAX(scan_id) FROM recipes GROUP BY item_id"):
+        vh, va = vendor_db.vendors(r["item_id"], "H"), vendor_db.vendors(r["item_id"], "A")
+        if vh or va:
+            n_vendor += 1
+            continue
+        q = quotes.get(r["item_id"])
+        if q and (q["median7d"] or 0) >= min_typ and (q["sold_per_day"] or 0) >= min_spd:
+            cand.append((r, q, vh is None))
+    cand.sort(key=lambda x: -(x[1]["median7d"] * min(x[1]["sold_per_day"], 20)))
+    out, keep, fetched, blocked, waiting = [], {}, 0, False, 0
+    for r, q, unknown in cand:
+        iid = r["item_id"]
+        c = cached.get(str(iid))
+        if not c or now - c.get("at", 0) >= max_age_hours * 3600:
+            fresh = None
+            if not blocked and fetched < max_fetch:
+                fetched += 1
+                try:
+                    d = fetch(iid)
+                    fresh = dict(at=now, pr=blue.profile([(p.get("t"), p.get("min") or 0) for p in d.get("series") or []]))
+                except Exception:
+                    blocked = True
+            c = fresh or c                                  # 没拉到新的：旧的还在就先用旧的
+        if not c:
+            waiting += 1
+            continue
+        keep[str(iid)] = c
+        if not c.get("pr"):
+            continue
+        typ, low, high, n, recent = c["pr"]
+        cur = q["min_buyout"] or 0
+        it = dict(typ=typ, low=low, high=high, recent=recent, spd=q["sold_per_day"] or 0, cur=cur)
+        verdict, net = blue.judge(it, ah_cut=s["ah_cut"], min_roi=s.get("min_roi", 0.15))
+        # 自动买入点名（玩家 2026-11-20：配方也自己买，一开始谨慎些）：只点走得动、价不在跌的——日销 5 张以上，
+        # 最近一天的价没比一周中位低过一成半。买入线 = 参照卖价的 45%（蓝装最严那一档的折扣）；这只是粗筛，
+        # 游戏里还要低于"其它挂单中位价"的 45%、另有两张以上同款可比才买，单张和合计的上限也在游戏里卡。
+        ref = min(typ, recent)
+        sn = (q["sold_per_day"] or 0) >= RECIPE_SNIPE_SPD and recent >= typ * 0.85 and ref >= min_typ
+        out.append(dict(snipe=sn, line=int(ref * RECIPE_SNIPE_FRAC) if sn else 0, ref=ref,
+                        item_id=iid, name=r["name"], profession=PROFESSION.get(r["subclass_id"], "?"), min_price=cur, quantity=q["quantity"] or 0,
+                        typ=min(typ, recent), low=low, high=high, net=net, verdict=verdict, sold_per_day=q["sold_per_day"] or 0,
+                        cost=cur, source="unknown" if unknown else "none", vendors="", vendor_list=[]))
+    if cache:
+        for k, v in cached.items():                         # 这次没轮到的旧记录留着
+            keep.setdefault(k, v)
+        cache.write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
+    good = {"可以进": 0, "可以进（走得慢）": 1, "偏低": 2}
+    out.sort(key=lambda x: (good.get(x["verdict"], 3), -x["net"] * min(x["sold_per_day"], 20)))
+    return out, n_vendor, waiting
 
 
 RULE_KIND = {"皮甲": "leather", "布甲": "cloth", "锁甲": "mail"}
