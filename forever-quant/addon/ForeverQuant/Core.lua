@@ -759,8 +759,9 @@ function VIEWS.tod.Rows()
         r.m, r.w, r.name = m, live, (m and m.name) or ("物品" .. id)
         r.held = held[id]
         if r.held then
-            local nm = m and m.name
+            local nm                                  -- 批次上记的是游戏里的中文名，优先用它；行情站给的常是英文名
             for _, lot in ipairs(DB.goods.lots) do if lot.id == id and lot.name then nm = nm or lot.name end end
+            nm = nm or (m and m.name)
             r.name = "|cffffd040[持" .. r.held .. "]|r " .. (nm or ("物品" .. id))
         end
         r.value, r.valueSrc = nil, nil
