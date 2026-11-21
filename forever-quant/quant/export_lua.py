@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .config import ROOT
 
-OUT = ROOT / "addon" / "ForeverQuant" / "Recommendations.lua"
+OUT = ROOT / "addon" / "ForeverQuantData" / "Recommendations.lua"
 
 
 def lua_str(s):

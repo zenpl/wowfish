@@ -1,0 +1,5 @@
+## Interface: 16001
+## Title: ForeverQuant 数据
+## Notes: ForeverQuant 的本机数据：电脑端按你的服务器、阵营和你自己的买卖记录生成的行情与规则。不要拿给别人，别人装好后会生成自己的。
+## Version: 0.1
+Recommendations.lua

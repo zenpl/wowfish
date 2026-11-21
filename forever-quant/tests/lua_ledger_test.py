@@ -39,7 +39,7 @@ function CursorHasItem() return CURSOR ~= nil end
 function DeleteCursorItem() DELETED = BAGS[CURSOR].itemID; BAGS[CURSOR] = nil; CURSOR = nil end
 function UnitIsDeadOrGhost() return false end
 ''')
-L.execute(open("addon/ForeverQuant/Recommendations.lua", encoding="utf-8").read())
+L.execute(open("addon/ForeverQuantData/Recommendations.lua", encoding="utf-8").read())
 L.execute(open("addon/ForeverQuant/Core.lua", encoding="utf-8").read())
 L.execute("for _, r in ipairs(ForeverQuantRecommendations.blue and ForeverQuantRecommendations.blue.items or {}) do r.snipe = nil end")   # 真实数据里要盯的蓝武先拿掉，池子的测试才不受它影响
 # 默认当作"账上的货都在手里"；要测背包的地方自己换掉 BagNames

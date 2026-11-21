@@ -1,10 +1,10 @@
 ## Interface: 16001
 ## Title: ForeverQuant
-## Notes: 拍卖行机会列表（只展示建议，买卖由你手动完成）。Prices from AHledger.
+## Notes: 拍卖行分析与自动买卖（程序部分，不含任何账号数据；行情数据在 ForeverQuantData）。Prices from AHledger.
 ## Version: 0.1
 ## SavedVariables: ForeverQuantDB
+## OptionalDeps: ForeverQuantData
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## AddonCompartmentFunc: ForeverQuant_OnAddonCompartmentClick
-Recommendations.lua
 Scan.lua
 Core.lua

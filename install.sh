@@ -80,15 +80,19 @@ if [ -z "$ADDONS" ] || [ ! -d "$ADDONS" ]; then
     warn "没找到游戏的插件目录。找到后重新运行： WOW_ADDONS=\"/…/World of Warcraft/_forever_/Interface/AddOns\" ./install.sh"
 else
     say "插件目录： $ADDONS"
-    src="$ROOT/forever-quant/addon/ForeverQuant"
-    [ -f "$src/Recommendations.lua" ] || cp "$src/Recommendations.default.lua" "$src/Recommendations.lua"
-    dst="$ADDONS/ForeverQuant"
-    if [ -e "$dst" ] && [ ! -L "$dst" ]; then
-        warn "$dst 已经存在而且不是链接，没有动它。要用这一份的话先把它移走再重新运行"
-    else
-        ln -sfn "$src" "$dst"
-        say "已把插件链接到游戏： $dst"
-    fi
+    # 两个插件：ForeverQuant 是程序（谁都一样）；ForeverQuantData 是本机生成的行情和规则（每人一份，不进仓库）
+    data="$ROOT/forever-quant/addon/ForeverQuantData"
+    [ -f "$data/Recommendations.lua" ] || cp "$data/Recommendations.default.lua" "$data/Recommendations.lua"
+    for name in ForeverQuant ForeverQuantData; do
+        src="$ROOT/forever-quant/addon/$name"
+        dst="$ADDONS/$name"
+        if [ -e "$dst" ] && [ ! -L "$dst" ]; then
+            warn "$dst 已经存在而且不是链接，没有动它。要用这一份的话先把它移走再重新运行"
+        else
+            ln -sfn "$src" "$dst"
+            say "已把插件链接到游戏： $dst"
+        fi
+    done
     printf '# 本机设置，由 install.sh 生成；不进仓库\n[addon]\naddons_dir = "%s"\n' "$ADDONS" > "$ROOT/forever-quant/local.toml"
 fi
 mkdir -p logs forever-quant/data

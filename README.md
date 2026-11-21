@@ -4,6 +4,7 @@
 由两部分组成：
 
 - **游戏内插件 ForeverQuant**（`/fq`）：面板、拍卖行扫描、估值、买卖记录。所有功能都在这里开关。
+- **数据插件 ForeverQuantData**：只放电脑端生成的 `Recommendations.lua`（你那个服务器、阵营的行情，加上按你自己的买卖记录学出来的规则）。每人一份，不进仓库；仓库里只带一份示例。
 - **电脑端程序**（`agent.sh`）：一直开着。它看游戏窗口左上角的几个小色块（插件画的信号），替你按键；顺带跑行情分析。
 
 > **风险自负。** 自动按键违反暴雪的用户协议，账号可能被封。这套东西没有做、也不会做任何躲避检测的处理。
@@ -49,6 +50,17 @@ macOS 上如果信号认不出来（面板一直显示"电脑端程序：没连�
 5. 打开拍卖行点「扫描整个拍卖行」，扫完 `/reload` 一次；电脑端会自动出第一份分析，再 `/reload` 就能看到。
 
 面板标题显示"电脑端程序：已连上"才说明两边通了。
+
+## 哪些是自己的，哪些可以给别人
+
+| | 在哪 | 给别人吗 |
+|---|---|---|
+| 程序 | 这个仓库：`forever-quant/addon/ForeverQuant`、`quant/`、`agent.py` 等 | 可以，谁用都一样 |
+| 行情和规则 | `forever-quant/addon/ForeverQuantData/Recommendations.lua`、`forever-quant/data/` | 不给。对方装好后会按自己的服务器生成 |
+| 账本、持仓、走路路线、各个开关和额度 | 游戏的 `WTF/Account/<账号>/SavedVariables/ForeverQuant.lua` | 不给。游戏按账号自己存 |
+| 本机路径 | `forever-quant/local.toml` | 不给。`install.sh` 会生成 |
+
+对方用的不是美服部落的话，把 `forever-quant/config.toml` 里的 `[market] id` 改成自己的。只拷 `ForeverQuant` 一个文件夹给别人也能加载，只是没有行情，要等对方的电脑端跑出第一份分析。
 
 ## 面板怎么看
 

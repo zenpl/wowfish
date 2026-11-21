@@ -738,15 +738,16 @@ def cmd_review(cfg, db, a):
 
 
 def cmd_install(cfg, db, a):
-    src = config.ROOT / "addon" / "ForeverQuant"
-    dst = Path(os.path.expanduser(cfg["addon"]["addons_dir"])) / "ForeverQuant"
-    if not dst.parent.is_dir():
-        sys.exit(f"找不到插件目录: {dst.parent}")
-    if dst.is_symlink() or dst.exists():
-        print(f"已存在: {dst}")
-        return
-    dst.symlink_to(src, target_is_directory=True)
-    print(f"已链接 {dst} -> {src}")
+    addons = Path(os.path.expanduser(cfg["addon"]["addons_dir"]))
+    if not addons.is_dir():
+        sys.exit(f"找不到插件目录: {addons}")
+    for name in ("ForeverQuant", "ForeverQuantData"):        # 程序、本机数据各一个插件
+        src, dst = config.ROOT / "addon" / name, addons / name
+        if dst.is_symlink() or dst.exists():
+            print(f"已存在: {dst}")
+            continue
+        dst.symlink_to(src, target_is_directory=True)
+        print(f"已链接 {dst} -> {src}")
 
 
 def main():

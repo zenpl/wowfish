@@ -41,7 +41,7 @@ C_Item = {
   GetItemCount = function() return 0 end,
 }
 ''')
-L.execute(open("addon/ForeverQuant/Recommendations.lua", encoding="utf-8").read())
+L.execute(open("addon/ForeverQuantData/Recommendations.lua", encoding="utf-8").read())
 # 这里比的是"规则本身"两边算得一不一样。插件另外还叠了实测指数（rule.sell）和老主顾通道，电脑端是在 realized.adjust 里另做的，
 # 两边本来就不同，比之前先拿掉。
 L.execute("if ForeverQuantRecommendations.rule then ForeverQuantRecommendations.rule.sell = nil end")
@@ -77,7 +77,7 @@ print("前 10 名顺序一致:", py_top == lua_top, "| 本金内（按 97s81c �
 # ---- 分解：两边用同一份材料价（导出文件里的那份）
 import re
 from quant import disenchant
-txt = open("addon/ForeverQuant/Recommendations.lua", encoding="utf-8").read()
+txt = open("addon/ForeverQuantData/Recommendations.lua", encoding="utf-8").read()
 mats = {int(m.group(1)): dict(name=m.group(2), sold_per_day=float(m.group(3)), price=int(m.group(4)))
         for m in re.finditer(r'\[(\d+)\] = \{ name = "([^"]*)", spd = ([\d.]+), price = (\d+) \}', txt)}
 de_cfg = cfg.get("disenchant") or {}
