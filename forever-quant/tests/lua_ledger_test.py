@@ -191,6 +191,32 @@ h = hot("强盗之刚硬护肩"); D(h, L.table_from([5400])); check("强盗、�
 h = hot("强盗之刚硬护肩"); D(h, L.table_from([4000, 4200])); check("强盗、有人压在下面：不提，照旧贴着最低的挂", h.post < 4000)
 h = hot("野熊之刚硬护肩"); D(h, L.table_from([])); check("别的词缀不提", h.post == 5000)
 h = hot("强盗之刚硬护肩", 1); D(h, L.table_from([])); check("流拍过的强盗不提，照样打折", h.post == 4200)
+# ---- 贵的蓝紫装、配方不急着出
+slow = lambda target=80000, **kw: L.table_from(dict(dict(name="慢货蓝剑", item_id=101, cost=30000, target=target, blue=True), **kw))
+h = slow(); D(h, L.table_from([50000, 52000, 90000]))
+check("贵蓝装、同款最低才卖货点的六成：不上架，等半小时", h.post is None and h.wait and h.wait > g.NOW and not g.ForeverQuantTrade.Postable(h))
+h = slow(); D(h, L.table_from([70000, 90000])); check("贵蓝装、同款最低在卖货点八成以上：照常贴着挂", h.post and h.post >= 64000 and not h.wait)
+h = slow(); D(h, L.table_from([])); check("贵蓝装、没有同款：照常按卖货点挂", h.post == 80000 and not h.wait)
+h = slow(); D(h, L.table_from([50000])); D(h, L.table_from([70000, 90000])); check("等着的货，行情回到卖货点八成以上：恢复上架", h.post and not h.wait and g.ForeverQuantTrade.Postable(h))
+h = slow(15000, cost=5000); D(h, L.table_from([8000, 8200])); check("便宜的蓝装（卖货点不到 2 金）不等，照旧跟市场", h.post and not h.wait)
+h2 = slow(fixed=60000); check("你指定了价的不管", not g.ForeverQuantPricing.Slow(h2))
+L.execute("""
+    local T, P, Pool = ForeverQuantTrade, ForeverQuantPricing, ForeverQuantPool
+    local ob, om, buy = Pool.BudgetOk, GetMoney, T.blue.buy
+    GetMoney = function() return 9000000 end; Pool.BudgetOk = function() return true end; T.blue.buy = true
+    local h = { name = "慢货蓝剑", item_id = 101, cost = 30000, target = 80000, blue = true }
+    G1a, G1b = P.Protect(h, { 50000, 90000 })
+    G2 = P.Protect(h, { 50000, 52000, 54000, 90000 })
+    G3 = P.Protect(h, { 60000, 90000 })
+    G4a, G4b = P.Protect(h, { 50000 })
+    T.blue.buy = false; G5 = P.Protect(h, { 50000, 90000 }); T.blue.buy = true
+    Pool.BudgetOk = function() return false end; G6 = P.Protect(h, { 50000, 90000 })
+    GetMoney = om; Pool.BudgetOk = ob; T.blue.buy = buy""")
+check("保护性收购：压在下面只有一件、不到卖货点七成、后面的在八成以上：买 1 件", (g.G1a, g.G1b) == (1, 90000))
+check("保护性收购：压在下面的有三件，那是行情：不买", g.G2 == 0)
+check("保护性收购：那件超过卖货点七成，买下来赚头不够：不买", g.G3 == 0)
+check("保护性收购：只有这一件压着：买下来，之后没有同款", (g.G4a, g.G4b) == (1, None))
+check("保护性收购：蓝装买入没开、或预算不够：不买", g.G5 == 0 and g.G6 == 0)
 M = lambda target, *ps: g.ForeverQuantPricing.Mistakes(L.table_from(dict(name="x", item_id=101, cost=1000, target=target)), L.table_from(list(ps)))
 check("一件 20s、后面三件 60s 起：标错的压价单，买 1 件，参照 60s", M(5000, 2000, 6000, 6200, 6500) == (1, 6000))
 check("两件 20s 上下、后面都 60s 起：买 2 件", M(5000, 2000, 2200, 6000, 6200) == (2, 6000))

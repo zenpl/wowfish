@@ -3696,7 +3696,7 @@ function Trade.Control(name)
     end
     return c
 end
-function Trade.Postable(h) return (h.fail or 0) < 2 and not h.hold end
+function Trade.Postable(h) return (h.fail or 0) < 2 and not h.hold and not (h.wait and time() < h.wait) end
 -- 「蓝色武器」页每行的「买这把」：买下这把武器现在最便宜的那一件。是你亲手点的，所以不看开关、不看各种上限；
 -- 只保留一条保险：实时最低价不能比这一行显示的现价贵。
 function Trade.BuyBlueRow(r)
@@ -4296,8 +4296,55 @@ local function HotSuffix(name)
 end
 -- 上架前定价：挂之前先查一次这件装备现在的同款挂单，贴着同款最便宜的那件挂（低 3%）。
 -- 买入时记下的目标价只是模型估的，常常偏低（挂上去一秒就被买走 = 挂便宜了）。结果两分钟内有效。
+-- 贵的蓝紫装和配方不急着出（玩家 2026-11-21 定的）：这类货买家少、单价高，同款最低价还在"进货点"时贴着它挂 = 被迫挂低。
+-- 所以同款最低价不到我们卖货点（原目标价）的八成时，这件先不上架，留在包里，半小时后再看行情。
+-- 例外是保护性收购：压在下面的只有一两件、每件都不超过卖货点的七成（买下来按卖货点卖，扣完手续费还赚三成以上）、
+-- 买完之后剩下的同款都在卖货点八成以上、蓝装预算也够——那就把它们买下来，自己这件照常挂。条件差一条都只等不买。
+-- 便宜货（卖货点不到 2 金）不管，照旧贴着市场走：压着不卖的代价比挂低一点大。
+Pricing.WAIT = { min = 20000, frac = 0.8, buy = 0.7, sec = 1800, maxBuy = 2 }
+function Pricing.Slow(h)
+    if not h or (h.target or 0) < Pricing.WAIT.min or h.ctl or h.fixed then return false end
+    if h.blue then return true end
+    if not Trade.recipeById then
+        Trade.recipeById = {}
+        for _, r in ipairs(recipes) do Trade.recipeById[r.item_id] = r end
+    end
+    if Trade.recipeById[h.item_id] then return true, true end
+    local q = select(3, ItemInfo(h.item_id))
+    return (q or 0) >= 3
+end
+function Pricing.Protect(h, prices)                  -- 返回 该买下前几件, 买完后参照的价（没有同款了是 nil）；不该买返回 0
+    local W = Pricing.WAIT
+    local slow, recipe = Pricing.Slow(h)
+    if not slow or not Trade.blue.buy then return 0 end
+    local line, k = h.target * W.frac, 0
+    while prices[k + 1] and Undercut(prices[k + 1]) < line do k = k + 1 end
+    if k == 0 or k > W.maxBuy then return 0 end
+    local sum = 0
+    for i = 1, k do
+        if prices[i] > h.target * W.buy then return 0 end
+        sum = sum + prices[i]
+    end
+    if sum > GetMoney() then return 0 end
+    local tier = Pool.TierOf(h.name)
+    local spent = 0
+    for i = 1, k do
+        if not Pool.BudgetOk(tier, prices[i] + spent, false, recipe) then return 0 end
+        spent = spent + prices[i]
+    end
+    return k, prices[k + 1]
+end
 local function PriceDecide(h, prices)
     local low, n = prices[1], #prices
+    if low and Pricing.Slow(h) and Undercut(low) < h.target * Pricing.WAIT.frac then
+        h.post, h.priced_at, h.wait = nil, time(), time() + Pricing.WAIT.sec
+        if h.waitLow ~= low then
+            h.waitLow = low
+            print(string.format("|cff55ccffFQ|r %s 先不上架：同款最低 %s，还不到卖货点 %s 的八成，贴着挂就是贱卖。留在包里，半小时后再看。", h.name or "?", SilverText(low), SilverText(h.target)))
+        end
+        return
+    end
+    h.wait, h.waitLow = nil, nil
     if (h.relist or 0) > 5 then h.relist = 1 end           -- 老算法数出来的虚高次数：作废，按流拍一次算
     local floorPrice = math.ceil((h.cost or 0) * 1.15 / (1 - AH_CUT))      -- 低于这个价就不到 15% 利润了
     local post, why
@@ -4411,17 +4458,24 @@ Pricing.frame:SetScript("OnEvent", function()
     -- 最便宜的一两件明显是标错的：不跟着它压价，直接买下来（买到的进待上架，之后一起挂），自己这件按剩下的同款定价
     local k, ref = 0, nil
     if ForeverQuantModes.sweeping() then k, ref = Pricing.Mistakes(c.h, prices) end
+    local guard = false
+    if k == 0 and ForeverQuantModes.sweeping() then
+        k, ref = Pricing.Protect(c.h, prices)
+        guard = k > 0
+        if guard then ref = ref or c.h.target end
+    end
     if k > 0 then
         for i = 1, k do
             local info = infos[i]
-            local op = { item_id = c.h.item_id, suffix_id = c.h.suffix_id or 0, name = c.h.name, strategy = "GEAR", ikey = c.key,
+            local op = { item_id = c.h.item_id, suffix_id = c.h.suffix_id or 0, name = c.h.name, strategy = (guard and c.h.blue) and "BLUE" or "GEAR", ikey = c.key,
                 key = c.h.item_id .. ":" .. (c.h.suffix_id or 0) .. ":" .. info.buyoutAmount .. ":" .. tostring(info.auctionID or i),
-                stars = 3, verified = true, marked = "want", wantGap = 0, max_unit_price = info.buyoutAmount, target_unit_price = Undercut(ref),
-                expected_profit = math.floor(Undercut(ref) * (1 - AH_CUT)) - info.buyoutAmount, reason = "上架时发现的压价单" }
+                stars = 3, verified = true, marked = "want", wantGap = 0, max_unit_price = info.buyoutAmount, target_unit_price = guard and c.h.target or Undercut(ref),
+                expected_profit = math.floor((guard and c.h.target or Undercut(ref)) * (1 - AH_CUT)) - info.buyoutAmount, reason = guard and "保护性收购" or "上架时发现的压价单" }
             if ForeverQuantVerdict(op) == "flop" then
                 print(string.format("|cff55ccffFQ|r 上架 %s 时发现压价单 %s，但这种货最近流拍太多，不再加码。", c.h.name or "?", SilverText(info.buyoutAmount)))
             elseif not Trade.done[op.key] then
-                print(string.format("|cff55ccffFQ|r 上架 %s 时发现压价单：%s，其余同款 %s 起。不跟它压价，直接买下来。", c.h.name or "?", SilverText(info.buyoutAmount), SilverText(ref)))
+                if guard then print(string.format("|cff55ccffFQ|r 保护性收购 %s：压在下面的这件 %s，不到卖货点 %s 的七成，买下来按卖货点卖。", c.h.name or "?", SilverText(info.buyoutAmount), SilverText(c.h.target)))
+                else print(string.format("|cff55ccffFQ|r 上架 %s 时发现压价单：%s，其余同款 %s 起。不跟它压价，直接买下来。", c.h.name or "?", SilverText(info.buyoutAmount), SilverText(ref))) end
                 if not Trade.Direct(op, info) then Trade.BuyNow(op) end
             end
         end
