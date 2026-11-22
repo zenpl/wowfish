@@ -217,6 +217,39 @@ check("保护性收购：压在下面的有三件，那是行情：不买", g.G2
 check("保护性收购：那件超过卖货点七成，买下来赚头不够：不买", g.G3 == 0)
 check("保护性收购：只有这一件压着：买下来，之后没有同款", (g.G4a, g.G4b) == (1, None))
 check("保护性收购：蓝装买入没开、或预算不够：不买", g.G5 == 0 and g.G6 == 0)
+# ---- 走差价的货：卖货点定住、流拍不打折、压 1 银、一次一件
+h = slow(relist=3); D(h, L.table_from([])); check("走差价：流拍过三次也不打折，还按卖货点挂", h.post == 80000 and h.relist == 0)
+h = slow(); D(h, L.table_from([75000, 76000])); check("走差价：同款 7g50s，只压 1 银", h.post == 74900)
+h = slow(1000000, cost=800000); D(h, L.table_from([950000, 960000])); check("走差价：贴着挂不到 15% 利润（买入 80 金、同款 95 金）：不上架", h.post is None and h.wait)
+h = L.table_from(dict(name="贵绿装", item_id=101, cost=20000, target=60000)); D(h, L.table_from([30000, 31000])); check("卖货点 5 金以上的货不分品质都走差价：同款才一半价，不上架", h.post is None and h.wait)
+L.execute("""
+    local P = ForeverQuantPricing
+    ForeverQuantDB.anchor = nil
+    local h = { name = "铁炉图", item_id = 101, cost = 800000, target = 1358800 }
+    P.Remember(h)
+    local back = { name = "铁炉图", item_id = 101, cost = 800000, target = 966200, relist = 0.75 }     -- 流拍退回来：目标价被写成了上次的挂价
+    P.Restore(back)
+    A1 = P.Anchor(back)
+    P.Decide(back, { 966200, 970000 })
+    A2, A3 = back.post, back.wait
+    P.Decide(back, { 1300000, 1310000 })
+    A4, A5 = back.post, back.target
+    local old = ForeverQuantDB.holdings
+    local a, b = { name = "铁炉图", item_id = 101, cost = 800000, target = 1358800 }, { name = "铁炉图", item_id = 101, cost = 800000, target = 1358800 }
+    ForeverQuantDB.holdings = { a, b }
+    P.openNames, P.openAt = {}, GetTime() + 1000
+    B1, B2 = P.Behind(a), P.Behind(b)
+    ForeverQuantDB.holdings = { b }
+    B3 = P.Behind(b)
+    P.openNames["铁炉图"] = true
+    B4 = P.Behind(b)
+    P.openNames, P.openAt = nil, nil
+    ForeverQuantDB.holdings = old; ForeverQuantDB.anchor = nil""")
+check("走差价：流拍退回来的货，卖货点还是买的时候那个数，不跟着上次挂价降", g.A1 == 1358800)
+check("走差价：行情 96 金、卖货点 135 金：不跟着挂 93 金，等", g.A2 is None and g.A3)
+check("走差价：行情回到 130 金：压 1 银挂出去，卖货点不变", g.A4 == 1299900 and g.A5 == 1358800)
+check("走差价：两件同款，只有排前面那件能挂", not g.B1 and g.B2)
+check("走差价：前面那件挂出去了、还没卖掉：后面这件接着等；卖掉了才轮到它", not g.B3 and g.B4)
 M = lambda target, *ps: g.ForeverQuantPricing.Mistakes(L.table_from(dict(name="x", item_id=101, cost=1000, target=target)), L.table_from(list(ps)))
 check("一件 20s、后面三件 60s 起：标错的压价单，买 1 件，参照 60s", M(5000, 2000, 6000, 6200, 6500) == (1, 6000))
 check("两件 20s 上下、后面都 60s 起：买 2 件", M(5000, 2000, 2200, 6000, 6200) == (2, 6000))
