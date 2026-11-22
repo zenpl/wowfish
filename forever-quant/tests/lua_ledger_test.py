@@ -764,15 +764,15 @@ check("手动买的蓝武不占扫货预算", Pl.BlueSpent().all == 0)
 g.ForeverQuantDB.ledger = SAVE3; Pl.blueHeldAt = None; Tr.stockAt = None
 check("没压货时照常买", g.ForeverQuantVerdict(o) == "buy")
 ok1 = lambda t, p: (Pl.BudgetOk(t, p)[0] if isinstance(Pl.BudgetOk(t, p), tuple) else Pl.BudgetOk(t, p))
-check("C 档只收 2.5 金以下的；B 档 5 金以下", ok1("C", 25000) and not ok1("C", 26000) and ok1("B", 50000) and not ok1("B", 51000))
+check("预算 30 金：单件 C 档 1.5 金以下、B 档 3 金以下、A 档 6 金以下（总额的半成 / 一成 / 两成）", ok1("C", 15000) and not ok1("C", 16000) and ok1("B", 30000) and not ok1("B", 31000) and ok1("A", 60000) and not ok1("A", 61000))
 L.execute("ForeverQuantPool.blueSpent = { A = 0, B = 0, C = 40000, all = 40000 }; ForeverQuantPool.blueHeldAt = GetTime()")
-check("C 档合计到 5 金封顶；它用掉的也算进 B 档和总数里", not ok1("C", 20000) and ok1("C", 10000) and ok1("B", 50000))
+check("C 档合计到 5 金封顶；它用掉的也算进 B 档和总数里", not ok1("C", 15000) and ok1("C", 10000) and ok1("B", 30000))
 L.execute("ForeverQuantPool.blueSpent = { A = 0, B = 120000, C = 0, all = 120000 }")
-check("B + C 合计到 15 金封顶，但 A 档还能用剩下的", not ok1("B", 40000) and ok1("A", 80000))
+check("B + C 合计到 15 金封顶，但 A 档还能用剩下的", not ok1("B", 31000) and ok1("B", 30000) and ok1("A", 60000))
 L.execute("ForeverQuantPool.blueSpent = nil; ForeverQuantPool.blueHeldAt = nil")
 # 预算是填出来的：各档上限按比例跟着变，存盘里记着
 B = Pl.SetBudget(60)
-check("预算改成 60 金：C 档 10 金、B + C 30 金、合计 60 金；单把上限不变", (B.total, B.cum.C, B.cum.B, B.cum.A, B.unit.A) == (600000, 100000, 300000, 600000, 80000) and g.ForeverQuantDB.blueBudget == 60)
+check("预算改成 60 金：C 档 10 金、B + C 30 金、合计 60 金；单件上限跟着变（A 档 12 金）", (B.total, B.cum.C, B.cum.B, B.cum.A, B.unit.A) == (600000, 100000, 300000, 600000, 120000) and g.ForeverQuantDB.blueBudget == 60)
 Pl.SetBudget(0); Pl.blueHeldAt = None
 check("预算填 0：不自动买", g.ForeverQuantVerdict(o) == "look")
 Pl.SetBudget(30)
@@ -1191,10 +1191,14 @@ L.execute("""
     local old = ForeverQuantDB.blueBudget
     P.SetBudget(200); P.blueHeldAt = nil
     E1 = P.BudgetOk("A", 400000, true) == true
-    E2 = P.BudgetOk("A", 510000, true) == false
-    E3 = P.BudgetOk("A", 400000) == false and P.BudgetOk("A", 70000) == true
+    E2 = P.BudgetOk("A", 410000, true) == false
+    E3 = P.BudgetOk("A", 400000) == true and P.BudgetOk("A", 410000) == false and P.BudgetOk("B", 210000) == false
+    P.SetBudget(500)
+    E4 = P.BudgetOk("A", 1000000) == true and P.BudgetOk("A", 1010000) == false and P.BudgetOk("A", 1000000, true) == true
+        and P.BudgetOk("C", 1000000, nil, true) == true and P.BudgetOk("B", 500000) == true and P.BudgetOk("C", 250000) == true and P.BudgetOk("C", 260000) == false
     P.SetBudget(old or 30)""")
-check("紫武单把上限 50 金（40 金能买、51 金不买）；蓝武 A 档还是 8 金", g.E1 and g.E2 and g.E3)
+check("预算 200 金：紫武和 A 档蓝武单件 40 金封顶", g.E1 and g.E2 and g.E3)
+check("预算 500 金：A 档、紫装、配方单件 100 金，B 档 50 金，C 档 25 金", g.E4)
 # 掉落配方买回来在包里：自动排进待上架，目标价 = 平时卖；只认账上从拍卖行买的那几张
 L.execute("""
     local T, DB = ForeverQuantTrade, ForeverQuantDB
@@ -1232,8 +1236,8 @@ L.execute("""
     RE3 = #q == 1 and q[1].kn.id == 7801 and q[1].low == 15000
     local old = ForeverQuantDB.blueBudget
     P.SetBudget(200); P.blueHeldAt = nil
-    RE4 = P.BudgetOk("C", 20000, nil, true) == true and P.BudgetOk("C", 30000, nil, true) == false
-    P.blueSpent = { A = 0, B = 0, C = 0, all = 190000, recipe = 190000 }; P.blueHeldAt = GetTime()
+    RE4 = P.BudgetOk("C", 400000, nil, true) == true and P.BudgetOk("C", 410000, nil, true) == false
+    P.blueSpent = { A = 0, B = 0, C = 0, all = 790000, recipe = 790000 }; P.blueHeldAt = GetTime()
     RE5 = P.BudgetOk("C", 20000, nil, true) == false and P.BudgetOk("C", 20000) == true
     P.blueHeldAt = nil; P.SetBudget(old or 30)
     P.bq, P.bqTurn = nil, nil
@@ -1243,6 +1247,6 @@ L.execute("""
     P.bq, P.BlueEntries = nil, saved
     table.remove(R); table.remove(R); P.recipeIds = nil""")
 check("配方自动买：只有点了名的进名单，C 档；比买入线贵的不细查，便宜的细查", g.RE1 and g.RE2 and g.RE3)
-check("配方自动买：单张 2 金 50 银封顶；配方合计 20 金封顶（不影响蓝装）；扫货那一遍会轮到配方", g.RE4 and g.RE5 and g.RE6)
+check("配方自动买：预算 200 金时单张 40 金封顶、配方合计 80 金封顶（不影响蓝装）；扫货那一遍会轮到配方", g.RE4 and g.RE5 and g.RE6)
 print("全部通过" if ok else "有失败项")
 sys.exit(0 if ok else 1)

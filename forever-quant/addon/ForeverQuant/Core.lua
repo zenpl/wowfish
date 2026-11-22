@@ -2954,6 +2954,10 @@ function Pool.SetBudget(gold)
     local B = Pool.BUDGET
     B.gold, B.total = gold, gold * 10000
     B.cum.A, B.cum.B, B.cum.C = B.total, math.floor(B.total / 2), math.floor(B.total / 6)
+    -- 单件上限跟着总额走（玩家 2026-11-22：大件就是贵、利润也高，单件放到 100 金，总额 500 金）：
+    -- 一件最多占总额的两成（A 档、紫装、配方），B 档一成，C 档半成；配方合计最多占四成。500 金 = 100 / 50 / 25 金，配方合计 200 金。
+    B.unit.A, B.unit.B, B.unit.C = math.floor(B.total * 0.20), math.floor(B.total * 0.10), math.floor(B.total * 0.05)
+    B.unitEpic, B.unitRecipe, B.recipeCap = B.unit.A, B.unit.A, math.floor(B.total * 0.40)
     return B
 end
 function Pool.Budget()
@@ -2979,9 +2983,9 @@ function Pool.BlueSpent()               -- 各档现在压着多少：{ A = , B 
         end
         for _, r in ipairs(Lg.rows or {}) do
             if r.ab and (r.status == "held" or r.status == "open" or r.status == "unknown") then
-                local t = Pool.TierOf(r.name)
-                sp[t], sp.all = sp[t] + (r.cost or 0), sp.all + (r.cost or 0)
-                if r.item_id and Pool.recipeIds[r.item_id] then sp.recipe = sp.recipe + (r.cost or 0) end
+                sp.all = sp.all + (r.cost or 0)
+                if r.item_id and Pool.recipeIds[r.item_id] then sp.recipe = sp.recipe + (r.cost or 0)      -- 配方不分档，不占 C 档的份额
+                else local t = Pool.TierOf(r.name); sp[t] = sp[t] + (r.cost or 0) end
             end
         end
     end
@@ -2997,7 +3001,11 @@ function Pool.BudgetOk(tier, price, epic, recipe)
         return false, string.format("配方合计已压 %s，再买就超过 %s 的上限", SilverText(sp.recipe or 0), SilverText(B.recipeCap))
     end
     -- 紫武单把上限另算：50 金（玩家 2026-11-20 定的），不分档；总额还是和蓝装共用那一个预算
-    if epic then
+    if recipe then                                      -- 配方不分档：只看单张上限、配方合计（上面）和总额
+        if price > B.unitRecipe then return false, string.format("超过配方单张 %s 的上限", SilverText(B.unitRecipe)) end
+        if sp.all + price > B.total then return false, string.format("蓝装 / 配方预算不够了（已压 %s，上限 %s）", SilverText(sp.all), SilverText(B.total)) end
+        return true
+    elseif epic then
         if price > B.unitEpic then return false, string.format("超过紫武单把 %s 的上限", SilverText(B.unitEpic)) end
     elseif price > B.unit[tier] then return false, string.format("超过 %s 档单把 %s 的上限", tier, SilverText(B.unit[tier])) end
     local used = { C = sp.C, B = sp.B + sp.C, A = sp.all }
@@ -3343,7 +3351,7 @@ end
 -- 掉落配方的超低价单（2026-11-20，玩家要的"配方也自己买，一开始谨慎些"）：走蓝装同一条路——
 -- 一次浏览把拍卖行的配方全拿回来，比电脑端买入线便宜的再细查全部挂单，要低于"其它挂单中位价"的 45%（C 档的折扣，最严的一档）、
 -- 另有两张以上同款可比才自动买。谨慎的地方：只盯电脑端点了名的（日销 5 张以上、平时 1 金以上、不在跌）；单张不超过 C 档上限（2 金 50 银）；
--- 配方合计压着的本钱不超过 Pool.BUDGET.recipeCap（20 金）；手里有一张同款就不再买。归「蓝装买入 / 蓝装上架」两个开关管，占蓝装预算。
+-- 配方合计压着的本钱不超过 Pool.BUDGET.recipeCap（总额的四成），单张不超过总额的两成；手里有一张同款就不再买。归「蓝装买入 / 蓝装上架」两个开关管，占蓝装预算。
 function Pool.RecipeEntries()
     local out, marks = {}, ForeverQuantDB.marks or {}
     for _, r in ipairs(recipes) do
@@ -3359,7 +3367,7 @@ function Pool.RecipeState()                -- 配方页底下那行字：自动�
     for _ in pairs(Pool.RecipeEntries()) do n = n + 1 end
     local sp = Pool.BlueSpent()
     return string.format("自动买（归「蓝装买入」开关）：盯 %d 种，要低于其它挂单中位价的 45%%、另有两张同款可比；单张最多 %s，配方合计已压 %s / %s。%s",
-        n, SilverText(Pool.BUDGET.unit.C), SilverText(sp.recipe or 0), SilverText(Pool.BUDGET.recipeCap),
+        n, SilverText(Pool.Budget().unitRecipe), SilverText(sp.recipe or 0), SilverText(Pool.BUDGET.recipeCap),
         Pool.recipeAt and string.format("上一遍 %d 秒前，拍卖行有其中 %d 种在卖。", GetTime() - Pool.recipeAt, Pool.recipeSeen or 0) or "这次登录还没扫过配方。")
 end
 function Pool.RecipeResults(results)
@@ -6007,6 +6015,12 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         frame:Show(); Refresh()
     elseif cmd == "perf" then                               -- /fq perf [秒]：量一段时间里插件各个函数占了多少时间（查卡顿用）
         ForeverQuantPerf.Start(tonumber(arg) or 30)
+    elseif cmd == "budget" then                             -- /fq budget 500：蓝装 / 配方的总预算（金）；单件上限跟着变
+        local gold = tonumber(string.match(msg or "", "%d+") or "")
+        if gold then ForeverQuantPool.SetBudget(gold); ForeverQuantPool.blueHeldAt = nil end
+        local B = ForeverQuantPool.Budget()
+        print(string.format("|cff55ccffFQ|r 蓝装 / 配方预算 %d 金：单件上限 A 档、紫装、配方 %s，B 档 %s，C 档 %s；配方合计最多 %s。",
+            B.gold, SilverText(B.unit.A), SilverText(B.unit.B), SilverText(B.unit.C), SilverText(B.recipeCap)))
     elseif cmd == "blue" or cmd == "armor" then            -- /fq blue 蓝武页 · /fq armor 蓝甲页
         ForeverQuantDB.blueKind = (cmd == "armor") and "armor" or nil
         mode, offset = "blue", 0
