@@ -31,6 +31,8 @@ max_snapshot_age_hours = 6     # 行情超过这个时间不出信号
 # 游戏插件目录；install 命令会把 addon/ForeverQuant 链接到这里
 addons_dir = "~/Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_forever_/Interface/AddOns"   # 默认值；install.sh 会把本机实际路径写进 local.toml
 
+# account = "12345678#1"    # 可选，写在 local.toml 里：这台电脑登过几个战网账号时，指定读哪个账号的存盘（WTF/Account 下的目录名）
+
 [watch]
 # 固定监控的"买来分解"货源（物品 ID）。加进来之前必须先在游戏里实际分解过一件，确认能分解。
 disenchant_items = [4251]      # 4251 山地护肩（已实测能分解）

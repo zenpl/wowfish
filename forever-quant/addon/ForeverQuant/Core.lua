@@ -4308,7 +4308,7 @@ end
 -- 买入时记下的目标价只是模型估的，常常偏低（挂上去一秒就被买走 = 挂便宜了）。结果两分钟内有效。
 -- 两种货，两套做法（玩家 2026-11-22 定的）：
 --   走量的（绿装、便宜货）：卖出去优先。贴着同款最低价挂、挂 2 小时、流拍就降价，一路降到不如卖店为止。这一套在下面 PriceDecide 的后半段。
---   走差价的（卖货点 5 金以上的任何货；蓝紫装、配方从 2 金起算）：件数少，一件是一件，可以等。这类货的价差主要是一天里不同钟点造成的——
+--   走差价的（卖货点 5 金以上的任何货，不分品质和种类）：件数少，一件是一件，可以等。这类货的价差主要是一天里不同钟点造成的——
 --   便宜的钟点是进货点，不是该出货的时候。做法：
 --     1. 卖货点是个定住的锚（买的时候的目标价 / 配方的平时价），不跟着自己上一次的挂价往下走，流拍也不打折。
 --        （2026-11-22 夜里四张 70~86 金买的「蓝图：铁炉」：每 2 小时流拍重挂一次，每次比上次低 3%，135 金一路挂到 93 金，押金烧了十来金。）
@@ -4337,13 +4337,17 @@ function Pricing.Restore(h)                          -- 流拍退回来重新排
     if a then h.anchor, h.blue = a.p, a.blue or h.blue end
 end
 function Pricing.Slow(h)                             -- 这件是不是走差价的。第二个返回值：是配方
-    if not h or h.ctl or h.fixed then return false end
+    if not h or h.ctl or h.fixed or Pricing.Dumping(h) then return false end
     local a = Pricing.Anchor(h)
-    if a < Pricing.WAIT.min then return false end
-    local recipe = Trade.recipeById[h.item_id] and true or false
-    if a >= Pricing.WAIT.big or h.blue or recipe then return true, recipe end
-    local q = select(3, ItemInfo(h.item_id))
-    return (q or 0) >= 3, false
+    -- 只按卖货点分线：5 金以上才走差价。2026-11-22 我曾把 2 金以上的蓝装、配方也算进来，结果「公式：附魔手套 - 高级草药学」
+    -- （2 金多一张、一天卖十几张，明明是走量的货）被按住不挂、一次只挂一张，两天攒了几十张在包里。玩家 11-24 指出后改回。
+    if a < Pricing.WAIT.big then return false end
+    return true, Trade.recipeById[h.item_id] and true or false
+end
+-- 清仓：你说"这个不做了，低价出掉"的货（/fq dump 物品号）。贴着同款最低价挂，不守成本线；以后也不再自动买。
+function Pricing.Dumping(h)
+    local d = ForeverQuantDB and ForeverQuantDB.dump
+    return (d and h and h.item_id and d[h.item_id]) and true or false
 end
 function Pricing.Behind(h)                           -- 走差价的货一次只挂一件：同名的已经有一件挂着，或者排在前面还有一件，这件先等
     if not h or not h.name or not Pricing.Slow(h) then return false end
@@ -4417,7 +4421,9 @@ local function PriceDecide(h, prices)
         post, why = h.target, "没有同款在售，按原目标价"
     else
         local cand = Undercut(low)
-        if cand < floorPrice then
+        if Pricing.Dumping(h) then
+            post, why = cand, string.format("清仓，同款 %d 件，最低 %s，贴着挂", n, SilverText(low))
+        elseif cand < floorPrice then
             post, why = math.max(h.target, floorPrice), string.format("同款最低只有 %s，贴着它挂就没利润了，按原目标价挂着等", SilverText(low))
         elseif n == 1 and cand > h.target then
             post = math.floor((cand + h.target) / 2 / 100) * 100          -- 只有一件同款，可能是乱标的：取它和模型估价的中间
@@ -6015,6 +6021,24 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         frame:Show(); Refresh()
     elseif cmd == "perf" then                               -- /fq perf [秒]：量一段时间里插件各个函数占了多少时间（查卡顿用）
         ForeverQuantPerf.Start(tonumber(arg) or 30)
+    elseif cmd == "dump" then                               -- /fq dump 11205：这种货清仓、以后不再买；/fq dump 11205 off 取消；/fq dump 看名单
+        local id, off = string.match(string.lower(msg or ""), "^%a+%s+(%d+)%s*(%a*)")
+        id = tonumber(id)
+        ForeverQuantDB.dump = ForeverQuantDB.dump or {}
+        ForeverQuantDB.marks = ForeverQuantDB.marks or {}
+        if id then
+            ForeverQuantDB.dump[id] = (off ~= "off") or nil
+            ForeverQuantDB.marks[id .. ":0"] = (off ~= "off") and "no" or nil
+            local n = 0
+            for _, h in ipairs(ForeverQuantDB.holdings or {}) do
+                if h.item_id == id then n = n + 1; h.post, h.priced_at, h.wait, h.waitLow, h.anchor = nil, nil, nil, nil, nil end
+            end
+            print(string.format("|cff55ccffFQ|r 物品 %d：%s（待上架里有 %d 件）。", id, off == "off" and "取消清仓，恢复正常" or "清仓——贴着同款最低价挂，不守成本；以后不再自动买", n))
+        else
+            local t = {}
+            for k in pairs(ForeverQuantDB.dump) do t[#t + 1] = tostring(k) end
+            print("|cff55ccffFQ|r 清仓名单：" .. (#t > 0 and table.concat(t, "、") or "空") .. "。用法：/fq dump 物品号 [off]")
+        end
     elseif cmd == "budget" then                             -- /fq budget 500：蓝装 / 配方的总预算（金）；单件上限跟着变
         local gold = tonumber(string.match(msg or "", "%d+") or "")
         if gold then ForeverQuantPool.SetBudget(gold); ForeverQuantPool.blueHeldAt = nil end

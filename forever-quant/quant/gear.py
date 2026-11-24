@@ -47,6 +47,12 @@ def kind(class_id, subclass_id):
 
 def find_saved_variables(cfg):
     wtf = Path(os.path.expanduser(cfg["addon"]["addons_dir"])).parent.parent / "WTF" / "Account"
+    # 这台电脑上登过不止一个战网账号时，各有各的存盘。local.toml 的 [addon] account 写了账号目录名就只读那一个；
+    # 没写才取最近写过的那个（那样换个号登一下，分析就会读到另一个号的账本）。
+    acct = (cfg.get("addon") or {}).get("account")
+    if acct:
+        f = wtf / str(acct) / "SavedVariables" / "ForeverQuant.lua"
+        return f if f.exists() else None
     files = sorted(wtf.glob("*/SavedVariables/ForeverQuant.lua"), key=lambda p: p.stat().st_mtime)
     return files[-1] if files else None
 
