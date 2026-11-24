@@ -4344,6 +4344,18 @@ function Pricing.Slow(h)                             -- 这件是不是走差价
     if a < Pricing.WAIT.big then return false end
     return true, Trade.recipeById[h.item_id] and true or false
 end
+function Pricing.Stocked(h)                          -- 这种货现在手里（待上架）加拍卖行里挂着的一共几件
+    local n = 0
+    for _, o in ipairs(ForeverQuantDB.holdings or {}) do
+        if o.item_id == h.item_id and o.name == h.name then n = n + 1 end
+    end
+    local Lg = ForeverQuantLedger
+    if Lg and Lg.Build then Lg.Build() end
+    for _, r in ipairs((Lg and Lg.rows) or {}) do
+        if r.status == "open" and r.name == h.name then n = n + (r.qty or 1) end
+    end
+    return n
+end
 -- 清仓：你说"这个不做了，低价出掉"的货（/fq dump 物品号）。贴着同款最低价挂，不守成本线；以后也不再自动买。
 function Pricing.Dumping(h)
     local d = ForeverQuantDB and ForeverQuantDB.dump
@@ -4535,6 +4547,9 @@ Pricing.frame:SetScript("OnEvent", function()
         guard = k > 0
         if guard then ref = ref or Pricing.Anchor(c.h) end
     end
+    -- 上架时顺手买压价单，买到的又成了待上架、轮到它定价时再买两件——没有上限就会滚雪球
+    -- （2026-11-22 早上 45 分钟里这样买进 45 张「公式：附魔手套 - 高级草药学」）。同一种手里加挂着的已有 3 件就不再买；清仓的货不买。
+    if k > 0 and (Pricing.Dumping(c.h) or Pricing.Stocked(c.h) >= 3) then k, guard = 0, false end
     if k > 0 then
         for i = 1, k do
             local info = infos[i]

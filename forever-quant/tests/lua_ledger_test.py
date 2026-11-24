@@ -260,6 +260,15 @@ check("清仓的货：贴着同款最低价挂，不守成本", h.post == 16900)
 h = L.table_from(dict(name="草药学公式", item_id=7801, cost=40000, target=80000)); D(h, L.table_from([17500, 18000]))
 check("清仓的货就算卖货点高也不按住", h.post == 16900 and not h.wait)
 L.execute("ForeverQuantDB.dump = nil")
+L.execute("""
+    local P, old = ForeverQuantPricing, ForeverQuantDB.holdings
+    local function mk() return { name = "雪球公式", item_id = 7809, cost = 20000, target = 30000 } end
+    ForeverQuantDB.holdings = { mk(), mk() }
+    SN1 = P.Stocked(ForeverQuantDB.holdings[1])
+    ForeverQuantDB.holdings = { mk(), mk(), mk(), mk() }
+    SN2 = P.Stocked(ForeverQuantDB.holdings[1])
+    ForeverQuantDB.holdings = old""")
+check("上架时买压价单有上限：同一种手里已有 3 件就不再买", g.SN1 == 2 and g.SN2 >= 3)
 M = lambda target, *ps: g.ForeverQuantPricing.Mistakes(L.table_from(dict(name="x", item_id=101, cost=1000, target=target)), L.table_from(list(ps)))
 check("一件 20s、后面三件 60s 起：标错的压价单，买 1 件，参照 60s", M(5000, 2000, 6000, 6200, 6500) == (1, 6000))
 check("两件 20s 上下、后面都 60s 起：买 2 件", M(5000, 2000, 2200, 6000, 6200) == (2, 6000))
