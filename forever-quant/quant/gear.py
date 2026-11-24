@@ -308,7 +308,7 @@ def recipe_resale(db, scan_id, s, sold_per_day=None, min_net=100, min_roi=0.15, 
     return out
 
 
-RECIPE_SNIPE_SPD, RECIPE_SNIPE_FRAC = 5.0, 0.45
+RECIPE_SNIPE_SPD, RECIPE_SNIPE_FRAC, RECIPE_SNIPE_STEADY = 5.0, 0.45, 0.97
 RECIPE_CACHE = Path(__file__).resolve().parent.parent / "data" / "recipe_cache.json"
 
 
@@ -367,7 +367,8 @@ def recipe_drops(db, scan_id, snapshot_id, s, vendor_db, fetch, min_typ=10000, m
         # 最近一天的价没比一周中位低过一成半。买入线 = 参照卖价的 45%（蓝装最严那一档的折扣）；这只是粗筛，
         # 游戏里还要低于"其它挂单中位价"的 45%、另有两张以上同款可比才买，单张和合计的上限也在游戏里卡。
         ref = min(typ, recent)
-        sn = (q["sold_per_day"] or 0) >= RECIPE_SNIPE_SPD and recent >= typ * 0.85 and ref >= min_typ
+        # 2026-11-24 收紧（玩家：掉落配方降价很快，进货小心）：最近一天的价比一周中位低 3% 以上就算在跌，不点名（原来容忍到一成半）。
+        sn = (q["sold_per_day"] or 0) >= RECIPE_SNIPE_SPD and recent >= typ * RECIPE_SNIPE_STEADY and ref >= min_typ
         out.append(dict(snipe=sn, line=int(ref * RECIPE_SNIPE_FRAC) if sn else 0, ref=ref,
                         item_id=iid, name=r["name"], profession=PROFESSION.get(r["subclass_id"], "?"), min_price=cur, quantity=q["quantity"] or 0,
                         typ=min(typ, recent), low=low, high=high, net=net, verdict=verdict, sold_per_day=q["sold_per_day"] or 0,

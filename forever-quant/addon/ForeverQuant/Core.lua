@@ -2955,9 +2955,10 @@ function Pool.SetBudget(gold)
     B.gold, B.total = gold, gold * 10000
     B.cum.A, B.cum.B, B.cum.C = B.total, math.floor(B.total / 2), math.floor(B.total / 6)
     -- 单件上限跟着总额走（玩家 2026-11-22：大件就是贵、利润也高，单件放到 100 金，总额 500 金）：
-    -- 一件最多占总额的两成（A 档、紫装、配方），B 档一成，C 档半成；配方合计最多占四成。500 金 = 100 / 50 / 25 金，配方合计 200 金。
+    -- 一件最多占总额的两成（A 档、紫装），B 档一成，C 档半成。500 金 = 100 / 50 / 25 金。
     B.unit.A, B.unit.B, B.unit.C = math.floor(B.total * 0.20), math.floor(B.total * 0.10), math.floor(B.total * 0.05)
-    B.unitEpic, B.unitRecipe, B.recipeCap = B.unit.A, B.unit.A, math.floor(B.total * 0.40)
+    -- 配方收紧（玩家 2026-11-24：掉落配方降价很快，进货小心）：单张最多总额的半成、合计最多一成（500 金 = 25 金 / 50 金）。
+    B.unitEpic, B.unitRecipe, B.recipeCap = B.unit.A, math.floor(B.total * 0.05), math.floor(B.total * 0.10)
     return B
 end
 function Pool.Budget()
@@ -6036,6 +6037,25 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         frame:Show(); Refresh()
     elseif cmd == "perf" then                               -- /fq perf [秒]：量一段时间里插件各个函数占了多少时间（查卡顿用）
         ForeverQuantPerf.Start(tonumber(arg) or 30)
+    elseif cmd == "keep" then                               -- /fq keep 273115：这种货不卖了，留着自己用——从待上架里拿掉、账上记成自用、以后不再自动买
+        local id = tonumber(string.match(msg or "", "%d+") or "")
+        if id then
+            local hs, n, name = ForeverQuantDB.holdings or {}, 0, nil
+            for i = #hs, 1, -1 do
+                local h = hs[i]
+                if h.item_id == id then
+                    ForeverQuantLedger.Add("USED", h.item_id, 0, 1, h.cost or 0, h.name)
+                    name = h.name
+                    table.remove(hs, i)
+                    n = n + 1
+                end
+            end
+            ForeverQuantDB.marks = ForeverQuantDB.marks or {}
+            ForeverQuantDB.marks[id .. ":0"] = "no"
+            print(string.format("|cff55ccffFQ|r %s：待上架里的 %d 件记成自用，不再上架；以后不再自动买。还挂在拍卖行里的不动，到期退回来会再问。", name or ("物品 " .. id), n))
+        else
+            print("|cff55ccffFQ|r 用法：/fq keep 物品号")
+        end
     elseif cmd == "dump" then                               -- /fq dump 11205：这种货清仓、以后不再买；/fq dump 11205 off 取消；/fq dump 看名单
         local id, off = string.match(string.lower(msg or ""), "^%a+%s+(%d+)%s*(%a*)")
         id = tonumber(id)
@@ -6058,8 +6078,8 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         local gold = tonumber(string.match(msg or "", "%d+") or "")
         if gold then ForeverQuantPool.SetBudget(gold); ForeverQuantPool.blueHeldAt = nil end
         local B = ForeverQuantPool.Budget()
-        print(string.format("|cff55ccffFQ|r 蓝装 / 配方预算 %d 金：单件上限 A 档、紫装、配方 %s，B 档 %s，C 档 %s；配方合计最多 %s。",
-            B.gold, SilverText(B.unit.A), SilverText(B.unit.B), SilverText(B.unit.C), SilverText(B.recipeCap)))
+        print(string.format("|cff55ccffFQ|r 蓝装 / 配方预算 %d 金：单件上限 A 档、紫装 %s，B 档 %s，C 档 %s；配方单张 %s、合计最多 %s。",
+            B.gold, SilverText(B.unit.A), SilverText(B.unit.B), SilverText(B.unit.C), SilverText(B.unitRecipe), SilverText(B.recipeCap)))
     elseif cmd == "blue" or cmd == "armor" then            -- /fq blue 蓝武页 · /fq armor 蓝甲页
         ForeverQuantDB.blueKind = (cmd == "armor") and "armor" or nil
         mode, offset = "blue", 0
