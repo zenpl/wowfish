@@ -4296,6 +4296,7 @@ function Pricing.Fast(name)
     end
     return nil
 end
+Pricing.DUMP_WAIT = 12 * 3600                              -- 同款被人按商店价抛货：最多等这么久不挂
 Pricing.RELIST_KEEP = 0.85                                 -- 流拍一次，下次挂上次价的几成（电脑端 realized.py 的 RELIST_CUT 要跟它一致）
 Pricing.SOLO_LIFT = 1.15                                   -- 独家提价的幅度（相对自己卖出价的中位）
 Pricing.HOT, Pricing.HOT_BUMP = { "强盗之" }, 0.15         -- 好卖的词缀（名字开头）；没人压价时提多少
@@ -4401,6 +4402,22 @@ function Pricing.Protect(h, prices)                  -- 返回 该买下前几�
     end
     return k, prices[k + 1]
 end
+-- 标成"该卖店"的货里，自己的降价其实还没降到商店价的（被倾销误伤的）：放回待上架重新定价。
+function Pricing.Unvendor()
+    local n = 0
+    for _, h in ipairs(ForeverQuantDB.holdings or {}) do
+        if h.vendor and h.target then
+            local vendor = select(11, ItemInfo(h.item_id))
+            local cut = math.floor(h.target * (Pricing.RELIST_KEEP ^ (h.relist or 0)) / 100) * 100
+            if vendor and math.floor(cut * (1 - AH_CUT)) > vendor then
+                h.vendor, h.fail, h.wasInBag, h.post, h.priced_at = nil, nil, nil, nil, nil
+                n = n + 1
+            end
+        end
+    end
+    if n > 0 then print(string.format("|cff55ccffFQ|r %d 件标成「该卖店」的货其实还没降到底（当时是同款被人按商店价抛货），放回待上架。", n)) end
+    return n
+end
 local function PriceDecide(h, prices)
     local low, n = prices[1], #prices
     if Pricing.Slow(h) then                              -- 走差价的货：另一套，见上面的说明
@@ -4482,6 +4499,22 @@ local function PriceDecide(h, prices)
         end
         post = math.min(post, cut > 0 and math.max(cut, post) or post)
         why = why .. string.format("；已经挂过 %d 小时没卖掉（上次挂 %s）", h.relist * 8 + 0.5, SilverText(h.target))
+        -- 卖店只认"自己一路降价降到底"。同款被人按商店价抛货时（跟市场会直接掉到商店价），我们自己的降价还没走完：
+        -- 那不是这件货不值钱，是一时有人倾销。先不挂、半小时后再看；等满 12 小时还这样，就按自己的降价照挂。
+        -- （2026-11-26 以前这里直接判卖店：只流拍过一次 2 小时的货也被卖店，最后挂价是商店价的 2~4 倍。）
+        if post > 0 and math.floor(post * (1 - AH_CUT)) <= vendor and math.floor(cut * (1 - AH_CUT)) > vendor then
+            h.lowSince = h.lowSince or time()
+            if time() - h.lowSince < Pricing.DUMP_WAIT then
+                h.post, h.priced_at, h.wait = nil, time(), time() + Pricing.WAIT.sec
+                if h.waitLow ~= low then
+                    h.waitLow = low
+                    print(string.format("|cff55ccffFQ|r %s 先不上架：同款 %d 件按商店价在抛（最低 %s，商店收 %s），等它们被买走。本来该挂 %s。",
+                        h.name or "?", n, SilverText(low), SilverText(vendor), SilverText(cut)))
+                end
+                return
+            end
+            post, why = cut, string.format("同款 %d 件按商店价抛了 12 小时还在，不等了，按自己的降价挂", n)
+        end
         if post <= 0 or math.floor(post * (1 - AH_CUT)) <= vendor then
             h.vendor, h.fail = true, 9                          -- fail >= 2 的不会再被自动上架
             h.post, h.priced_at = nil, time()
@@ -5086,6 +5119,7 @@ pcall(ledgerFrame.RegisterEvent, ledgerFrame, "AUCTION_HOUSE_SHOW")
 ledgerFrame:SetScript("OnEvent", function(_, event, msg)
     if event == "CHAT_MSG_SYSTEM" then return Ledger.OnSystemMessage(msg) end
     if event == "AUCTION_HOUSE_SHOW" then
+        Pricing.Unvendor()
         Ledger.askOwnedAt = GetTime() + 3; Ledger.bagAt = GetTime() + 4
         -- 每次登录 / 重载后第一次打开拍卖行：自动「鬼子进村」（2026-11-19 玩家要的；/fq autoall off 关掉）。
         -- 只做这一次：之后你自己关掉的开关，不会因为再开拍卖行（比如取信回来）又被打开。
