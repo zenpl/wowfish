@@ -120,7 +120,10 @@ class RecipeDropTest(unittest.TestCase):
         self.db.execute("UPDATE quotes SET sold_per_day = 9 WHERE item_id = 2")
         by = {r["item_id"]: r for r in self.run_it({})[0]}
         self.assertTrue(by[2]["snipe"])
-        self.assertEqual(by[2]["line"], int(by[2]["ref"] * 0.45))
+        self.assertEqual(by[2]["line"], int(by[2]["ref"] * 0.30))             # 日销 9 张不算特别热门：要不到三成才进
+        self.db.execute("UPDATE quotes SET sold_per_day = 25 WHERE item_id = 2")
+        by = {r["item_id"]: r for r in self.run_it({})[0]}
+        self.assertEqual(by[2]["line"], int(by[2]["ref"] * 0.45))             # 日销 25 张：特别热门，四成五就进
 
     def test_stops_asking_once_refused(self):
         """行情站一拒就不再问；没拉到的不上名单，记成"下一轮再拉"。"""

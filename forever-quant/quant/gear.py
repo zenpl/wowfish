@@ -309,6 +309,9 @@ def recipe_resale(db, scan_id, s, sold_per_day=None, min_net=100, min_roi=0.15, 
 
 
 RECIPE_SNIPE_SPD, RECIPE_SNIPE_FRAC, RECIPE_SNIPE_STEADY = 5.0, 0.45, 0.97
+# 2026-11-30 再收紧（玩家：配方出货并不好，不是特别便宜或者特别热门的就不进，不进贵的、不进多）：
+# 特别热门 = 日销 20 张以上，照旧按参照卖价的 45% 进；其余的要特别便宜 = 不到参照卖价的三成才进。
+RECIPE_HOT_SPD, RECIPE_CHEAP_FRAC = 20.0, 0.30
 RECIPE_CACHE = Path(__file__).resolve().parent.parent / "data" / "recipe_cache.json"
 
 
@@ -369,7 +372,8 @@ def recipe_drops(db, scan_id, snapshot_id, s, vendor_db, fetch, min_typ=10000, m
         ref = min(typ, recent)
         # 2026-11-24 收紧（玩家：掉落配方降价很快，进货小心）：最近一天的价比一周中位低 3% 以上就算在跌，不点名（原来容忍到一成半）。
         sn = (q["sold_per_day"] or 0) >= RECIPE_SNIPE_SPD and recent >= typ * RECIPE_SNIPE_STEADY and ref >= min_typ
-        out.append(dict(snipe=sn, line=int(ref * RECIPE_SNIPE_FRAC) if sn else 0, ref=ref,
+        frac = RECIPE_SNIPE_FRAC if (q["sold_per_day"] or 0) >= RECIPE_HOT_SPD else RECIPE_CHEAP_FRAC
+        out.append(dict(snipe=sn, line=int(ref * frac) if sn else 0, ref=ref,
                         item_id=iid, name=r["name"], profession=PROFESSION.get(r["subclass_id"], "?"), min_price=cur, quantity=q["quantity"] or 0,
                         typ=min(typ, recent), low=low, high=high, net=net, verdict=verdict, sold_per_day=q["sold_per_day"] or 0,
                         cost=cur, source="unknown" if unknown else "none", vendors="", vendor_list=[]))

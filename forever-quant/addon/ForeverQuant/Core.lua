@@ -2979,7 +2979,7 @@ function Pool.SetBudget(gold)
     -- 一件最多占总额的两成（A 档、紫装），B 档一成，C 档半成。500 金 = 100 / 50 / 25 金。
     B.unit.A, B.unit.B, B.unit.C = math.floor(B.total * 0.20), math.floor(B.total * 0.10), math.floor(B.total * 0.05)
     -- 配方收紧（玩家 2026-11-24：掉落配方降价很快，进货小心）：单张最多总额的半成、合计最多一成（500 金 = 25 金 / 50 金）。
-    B.unitEpic, B.unitRecipe, B.recipeCap = B.unit.A, math.floor(B.total * 0.05), math.floor(B.total * 0.10)
+    B.unitEpic, B.unitRecipe, B.recipeCap = B.unit.A, math.floor(B.total * 0.02), math.floor(B.total * 0.06)    -- 2026-11-30 玩家：配方出货不好，不进贵的、不进多（原来 5% / 10%）
     return B
 end
 function Pool.Budget()
@@ -3373,7 +3373,7 @@ end
 -- 掉落配方的超低价单（2026-11-20，玩家要的"配方也自己买，一开始谨慎些"）：走蓝装同一条路——
 -- 一次浏览把拍卖行的配方全拿回来，比电脑端买入线便宜的再细查全部挂单，要低于"其它挂单中位价"的 45%（C 档的折扣，最严的一档）、
 -- 另有两张以上同款可比才自动买。谨慎的地方：只盯电脑端点了名的（日销 5 张以上、平时 1 金以上、不在跌）；单张不超过 C 档上限（2 金 50 银）；
--- 配方合计压着的本钱不超过 Pool.BUDGET.recipeCap（总额的四成），单张不超过总额的两成；手里有一张同款就不再买。归「蓝装买入 / 蓝装上架」两个开关管，占蓝装预算。
+-- 配方合计压着的本钱不超过 Pool.BUDGET.recipeCap（总额的 6%），单张不超过总额的 2%；手里有一张同款就不再买。归「蓝装买入 / 蓝装上架」两个开关管，占蓝装预算。
 function Pool.RecipeEntries()
     local out, marks = {}, ForeverQuantDB.marks or {}
     for _, r in ipairs(recipes) do

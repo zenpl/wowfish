@@ -1243,10 +1243,10 @@ L.execute("""
     E3 = P.BudgetOk("A", 400000) == true and P.BudgetOk("A", 410000) == false and P.BudgetOk("B", 210000) == false
     P.SetBudget(500)
     E4 = P.BudgetOk("A", 1000000) == true and P.BudgetOk("A", 1010000) == false and P.BudgetOk("A", 1000000, true) == true
-        and P.BudgetOk("C", 250000, nil, true) == true and P.BudgetOk("C", 260000, nil, true) == false and P.BudgetOk("B", 500000) == true and P.BudgetOk("C", 250000) == true and P.BudgetOk("C", 260000) == false
+        and P.BudgetOk("C", 100000, nil, true) == true and P.BudgetOk("C", 110000, nil, true) == false and P.BudgetOk("B", 500000) == true and P.BudgetOk("C", 250000) == true and P.BudgetOk("C", 260000) == false
     P.SetBudget(old or 30)""")
 check("预算 200 金：紫武和 A 档蓝武单件 40 金封顶", g.E1 and g.E2 and g.E3)
-check("预算 500 金：A 档、紫装单件 100 金，B 档 50 金，C 档和配方 25 金", g.E4)
+check("预算 500 金：A 档、紫装单件 100 金，B 档 50 金，C 档 25 金，配方单张 10 金", g.E4)
 # 掉落配方买回来在包里：自动排进待上架，目标价 = 平时卖；只认账上从拍卖行买的那几张
 L.execute("""
     local T, DB = ForeverQuantTrade, ForeverQuantDB
@@ -1284,8 +1284,8 @@ L.execute("""
     RE3 = #q == 1 and q[1].kn.id == 7801 and q[1].low == 15000
     local old = ForeverQuantDB.blueBudget
     P.SetBudget(200); P.blueHeldAt = nil
-    RE4 = P.BudgetOk("C", 100000, nil, true) == true and P.BudgetOk("C", 110000, nil, true) == false
-    P.blueSpent = { A = 0, B = 0, C = 0, all = 190000, recipe = 190000 }; P.blueHeldAt = GetTime()
+    RE4 = P.BudgetOk("C", 40000, nil, true) == true and P.BudgetOk("C", 50000, nil, true) == false
+    P.blueSpent = { A = 0, B = 0, C = 0, all = 110000, recipe = 110000 }; P.blueHeldAt = GetTime()
     RE5 = P.BudgetOk("C", 20000, nil, true) == false and P.BudgetOk("C", 20000) == true
     P.blueHeldAt = nil; P.SetBudget(old or 30)
     P.bq, P.bqTurn = nil, nil
@@ -1295,6 +1295,6 @@ L.execute("""
     P.bq, P.BlueEntries = nil, saved
     table.remove(R); table.remove(R); P.recipeIds = nil""")
 check("配方自动买：只有点了名的进名单，C 档；比买入线贵的不细查，便宜的细查", g.RE1 and g.RE2 and g.RE3)
-check("配方自动买：预算 200 金时单张 10 金封顶、配方合计 20 金封顶（不影响蓝装）；扫货那一遍会轮到配方", g.RE4 and g.RE5 and g.RE6)
+check("配方自动买：预算 200 金时单张 4 金封顶、配方合计 12 金封顶（不影响蓝装）；扫货那一遍会轮到配方", g.RE4 and g.RE5 and g.RE6)
 print("全部通过" if ok else "有失败项")
 sys.exit(0 if ok else 1)
