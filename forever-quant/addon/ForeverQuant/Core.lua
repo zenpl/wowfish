@@ -6123,12 +6123,29 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
                     n = n + 1
                 end
             end
+            if n == 0 then                                  -- 待上架里没有（手动买来送人 / 自用的）：账上那一笔买入照样销掉
+                name = ItemInfo(id)
+                if name then ForeverQuantLedger.Add("USED", id, 0, 1, 0, name) end
+            end
             ForeverQuantDB.marks = ForeverQuantDB.marks or {}
             ForeverQuantDB.marks[id .. ":0"] = "no"
             print(string.format("|cff55ccffFQ|r %s：待上架里的 %d 件记成自用，不再上架；以后不再自动买。还挂在拍卖行里的不动，到期退回来会再问。", name or ("物品 " .. id), n))
         else
             print("|cff55ccffFQ|r 用法：/fq keep 物品号")
         end
+    elseif cmd == "drop" then                               -- /fq drop 16252：待上架里这种货其实已经不在手上了（卖掉了没销号）——只把不在背包里的拿掉，不记账
+        local id = tonumber(string.match(msg or "", "%d+") or "")
+        local hs, n, name = ForeverQuantDB.holdings or {}, 0, nil
+        for i = #hs, 1, -1 do
+            local h = hs[i]
+            if id and h.item_id == id and not FindInBags(h.item_id, h.suffix_id, h.name) then
+                name = h.name
+                table.remove(hs, i)
+                n = n + 1
+            end
+        end
+        print(id and string.format("|cff55ccffFQ|r %s：待上架里不在背包的 %d 件拿掉了（没动账本）。", name or ("物品 " .. id), n) or "|cff55ccffFQ|r 用法：/fq drop 物品号")
+        if frame:IsShown() then Refresh() end
     elseif cmd == "dump" then                               -- /fq dump 11205：这种货清仓、以后不再买；/fq dump 11205 off 取消；/fq dump 看名单
         local id, off = string.match(string.lower(msg or ""), "^%a+%s+(%d+)%s*(%a*)")
         id = tonumber(id)
