@@ -103,7 +103,9 @@ def wave_lines(wave):
                 # 模型参数：游戏里拿刚扫到的价自己重算偏离和建议，不用等电脑端、不用重载
                 f"sigma = {r.get('sigma', 0):.4f}", f"phi = {r.get('phi', 0):.3f}",
                 "season = { " + ", ".join(f"{x:.3f}" for x in (r.get('season') or [])) + " }"]) + " },")
-        lines += ["        },", "    },"]
+        lines += ["        },"]
+        ref = wave.get("ref") or {}                      # 长期平时价（quant/wave.py 的 long_ref）：物品号 -> 铜
+        lines += ["        ref = { " + ", ".join(f"[{int(k)}] = {int(v)}" for k, v in sorted(ref.items(), key=lambda kv: int(kv[0]))) + " },", "    },"]
     return lines + ["    -- WAVE-END"]
 
 

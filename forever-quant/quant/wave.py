@@ -282,6 +282,24 @@ def backtest(hp, cut=0.05, min_edge=0.08, level_hours=72, min_hours=60, hold_max
                 median=statistics.median(trades) if trades else 0.0, base=statistics.mean(base), tested=len(base))
 
 
+REF_DAYS, REF_MIN_HOURS = 7, 24
+
+
+def long_ref(db, now):
+    """每种货最近 7 天的长期平时价：按小时取中位，再对各小时取中位。至少 24 个小时、跨两天才给。
+    游戏里的"买断低价段"只看得到最近一天的扫描，有人把价临时拉高几个小时（2026-11-28 铜铀云母 2 金 → 7.5 金，
+    2026-11-29 时令鱼排 2 银 → 10 银）它就把拉高后的价当成平时价、把 5 金 / 4.8 银的货当便宜货买下来。这个数给它当封顶。"""
+    by = {}
+    for iid, t, p in db.execute("SELECT item_id, t, min FROM wave_ticks WHERE t >= ? AND min > 0", (now - REF_DAYS * 86400,)):
+        by.setdefault(iid, []).append((t, p))
+    out = {}
+    for iid, ticks in by.items():
+        hp = hourly(ticks)
+        if len(hp) >= REF_MIN_HOURS and len({h // 24 for h in hp}) >= 2:
+            out[iid] = int(statistics.median(hp.values()))
+    return out
+
+
 def analyze(cfg, db, now=None):
     """对名单里每种货建模。返回 {at, items: [...]}，按"现在该不该动"排序，并写到 data/wave.json。"""
     db.executescript(SCHEMA)
@@ -313,7 +331,7 @@ def analyze(cfg, db, now=None):
                         stale=age > 3, season=[round(x, 4) for x in m["season"]], phi=round(m["phi"], 4), **sg, **ds, backtest=bt))
     order = {"买": 0, "卖点": 1, "等": 2, "跌势": 3}
     out.sort(key=lambda r: (r["stale"], order[r["verdict"]], -r["edge"]))
-    res = dict(at=now, market=cfg["market"]["id"], items=out)
+    res = dict(at=now, market=cfg["market"]["id"], items=out, ref=long_ref(db, now))
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
     return res

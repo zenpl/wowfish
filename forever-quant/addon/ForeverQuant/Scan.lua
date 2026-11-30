@@ -974,6 +974,30 @@ do
         if not h.sorted then table.sort(h) h.sorted = true end
         return h[math.ceil(#h / 2)]
     end
+    -- 买断、护盘用的平时价：比 G.Typical 严，专门防"价被人临时拉高"。三个数取最小：
+    --   最近一天扫描的中位数（G.Typical）；最近一天按钟点分桶后的中位数（至少 12 个钟点有记录——
+    --   游戏关过几个小时的话，拉高之后那几个小时的扫描会占多数，按次数算的中位数就被带偏）；
+    --   电脑端 7 天长期平时价的 1.2 倍（Recommendations 的 wave.ref；拉高超过半天的只有它拦得住）。
+    -- 2026-11-28 铜铀云母（平时 2 金，被拉到 7.5 金，5 金买了 3 个）、11-29 时令鱼排（平时 2 银，被拉到 10 银，4.8 银买了 458 个）
+    -- 都是把拉高后的价当了平时价。缺任何一样就不买。返回 价 或 nil, 缺的是什么
+    G.REF_UP, G.REF_HOURS = 1.2, 12
+    function G.BuyRef(id)
+        local typ = G.Typical(id)
+        if not typ then return nil, "这件货扫到的次数还不够，不知道平时价" end
+        local by, n, meds = {}, 0, {}
+        for _, s in ipairs(G.hist[id].seq) do
+            local k = math.floor(s.t / 3600)
+            if not by[k] then by[k], n = {}, n + 1 end
+            table.insert(by[k], s.low)
+        end
+        if n < G.REF_HOURS then return nil, string.format("最近一天只有 %d 个钟点扫到过它（要 %d 个），分不清是平时价还是刚被拉高", n, G.REF_HOURS) end
+        for _, v in pairs(by) do table.sort(v) meds[#meds + 1] = v[math.ceil(#v / 2)] end
+        table.sort(meds)
+        local w = ForeverQuantRecommendations and ForeverQuantRecommendations.wave
+        local ref = w and w.ref and w.ref[id]
+        if not ref then return nil, "电脑端没有这件货几天的价格记录，分不清是平时价还是刚被拉高" end
+        return math.min(typ, meds[math.ceil(#meds / 2)], math.floor(ref * G.REF_UP))
+    end
     -- 这件货是不是在跌：最新这一次扫描之前的一小时里，最低价的中位数已经不到平时价的 95%。
     -- 便宜分两种：一直在平时价附近、这次突然冒出一批便宜的 = 有人砸了一小批，买断了价会回去；
     -- 已经便宜了一阵（还越来越多人挂）= 价格本身在往下走，"平时价"是过去的事，照它买就是接飞刀。
@@ -1108,7 +1132,9 @@ do
                 local afford = math.min(cfg.perBuy, cfg.budget - G.Held() - queued, (GetMoney() or 0) - 10000 - queued)
                 G.lastWhy = G.lastWhy or {}
                 if G.Falling(id) then G.lastWhy[id] = "护盘：价格在跌，不加仓" return end
-                local plan, why = G.Sweep(id, tiers, { afford = afford, typical = G.Typical(id), hold = lot, cap = cfg.perBuy })
+                local ref, miss = G.BuyRef(id)
+                if not ref then G.lastWhy[id] = "护盘：" .. miss return end
+                local plan, why = G.Sweep(id, tiers, { afford = afford, typical = ref, hold = lot, cap = cfg.perBuy })
                 if not plan then G.lastWhy[id] = "护盘：" .. why return end
                 plan.name, plan.support = lot.name, true
                 lot.supAt = time()
@@ -1133,7 +1159,10 @@ do
         if not plan then
             local why2
             if G.Falling(id) then why2 = "价格在跌（之前一小时就已经低于平时价），便宜是因为在跌，不买断"
-            else plan, why2 = G.Sweep(id, tiers, { afford = afford, typical = G.Typical(id) }) end
+            else
+                local ref, miss = G.BuyRef(id)
+                if ref then plan, why2 = G.Sweep(id, tiers, { afford = afford, typical = ref }) else why2 = miss end
+            end
             if not plan then why = why .. "；买断：" .. why2 end
         end
         if not plan then

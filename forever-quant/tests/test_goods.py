@@ -240,8 +240,34 @@ class GoodsTest(unittest.TestCase):
         self.L.execute("""ForeverQuantDB.wave = {}; G.hist = nil
             for i = 1, 20 do table.insert(ForeverQuantDB.wave, string.format("#WAVE|%d|8170|1900|400|0|0|0", NOW - i * 600)) end""")
         self.consider("{ {price=700, qty=40}, {price=2000, qty=300} }", item=8170)
+        self.L.execute("Tick()")
+        self.assertEqual(self.calls(), [])                                                     # 只有三个多小时的记录：可能是刚被拉高，不做
+        self.assertIn("钟点", self.g.G.lastWhy[8170])
+        self.L.execute("""ForeverQuantDB.wave = {}; G.hist = nil
+            for i = 1, 20 do table.insert(ForeverQuantDB.wave, string.format("#WAVE|%d|8170|1900|400|0|0|0", NOW - i * 3600)) end""")
+        self.consider("{ {price=700, qty=40}, {price=2000, qty=300} }", item=8170)
+        self.L.execute("Tick()")
+        self.assertEqual(self.calls(), [])                                                     # 电脑端没有它几天的价：不做
+        self.assertIn("电脑端没有", self.g.G.lastWhy[8170])
+        self.L.execute("ForeverQuantRecommendations.wave = ForeverQuantRecommendations.wave or {}; ForeverQuantRecommendations.wave.ref = { [8170] = 600 }")
+        self.consider("{ {price=700, qty=40}, {price=2000, qty=300} }", item=8170)
+        self.L.execute("Tick()")
+        self.assertEqual(self.calls(), [])                                                     # 长期只值 6 银：20 银是被拉高的，7 银不是便宜货
+        self.L.execute("ForeverQuantRecommendations.wave.ref = { [8170] = 1900 }")
+        self.consider("{ {price=700, qty=40}, {price=2000, qty=300} }", item=8170)
         self.L.execute("Tick(); Press()")
         self.assertEqual(self.calls(), ["start 8170 40"])
+
+    def test_buy_ref_is_not_fooled_by_a_pump(self):
+        """2026-11-29 时令鱼排：前一天九个钟点都是 2 银上下，游戏关了几小时，再开时已被拉到 10 银并扫了很多遍。按次数的中位数是 10 银，按钟点的是 2 银多。"""
+        self.L.execute("""ForeverQuantDB.wave = {}; G.hist = nil
+            for h = 12, 20 do table.insert(ForeverQuantDB.wave, string.format("#WAVE|%d|273295|240|400|0|0|0", NOW - h * 3600)) end
+            for i = 1, 36 do table.insert(ForeverQuantDB.wave, string.format("#WAVE|%d|273295|1000|400|0|0|0", NOW - i * 600)) end
+            ForeverQuantRecommendations.wave = ForeverQuantRecommendations.wave or {}; ForeverQuantRecommendations.wave.ref = { [273295] = 250 }""")
+        self.assertEqual(self.g.G.Typical(273295), 1000)
+        self.assertEqual(self.g.G.BuyRef(273295), 240)
+        self.L.execute("ForeverQuantRecommendations.wave.ref = { [273295] = 150 }")
+        self.assertEqual(self.g.G.BuyRef(273295), 180)                                         # 长期平时价 1.5 银：最多按它的 1.2 倍
 
     # ---------- 买断低价段 ----------
     GLOBE = "{ {price=3088,qty=19}, {price=3188,qty=6}, {price=3200,qty=1}, {price=3700,qty=3}, {price=3900,qty=13}, {price=4500,qty=4}, {price=5100,qty=19}, {price=5200,qty=8}, {price=5400,qty=13}, {price=5498,qty=79}, {price=5998,qty=60} }"
@@ -318,7 +344,7 @@ class GoodsTest(unittest.TestCase):
         self.assertEqual((p.qty, p.sell), (10, 5000))
         self.assertIn("自己挂的", self.sweep("{ {price=4000, qty=10, own=10}, {price=5100, qty=30} }")[1])
 
-    HOLD_ORE = """G.Toggle(); G.Typical = function() return 1035 end; MONEY = 5000000
+    HOLD_ORE = """G.Toggle(); G.Typical = function() return 1035 end; G.BuyRef = G.Typical; MONEY = 5000000
             ForeverQuantDB.goods.lots[1] = { id = 11370, name = "黑铁矿石", qty = 235, cost = 220900, sell = 0, t = NOW - 40000, base = 0 }
             BAG[11370] = 235"""
 
