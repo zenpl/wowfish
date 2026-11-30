@@ -292,6 +292,28 @@ h2 = L.table_from(dict(name="x", item_id=101, cost=1500, target=400, relist=3, v
 g.TMPH = L.table_from([h, h2])
 L.execute("local old = ForeverQuantDB.holdings; ForeverQuantDB.holdings = TMPH; UNV = ForeverQuantPricing.Unvendor(); ForeverQuantDB.holdings = old")
 check("以前被误判卖店的放回待上架，真降到底的不动", g.UNV == 1 and not h.vendor and not h.fail and h2.vendor)
+L.execute("""
+    local T, P = ForeverQuantTrade, ForeverQuantPricing
+    local real = P.OwnSold
+    P.OwnSold = function(n) return n == '老货' and 5000 or (n == '贵货' and 40000) or nil end
+    BA = { T.Baited({ strategy = 'GEAR', name = '老货' }, 200400), T.Baited({ strategy = 'GEAR', name = '老货' }, 9000),
+           T.Baited({ strategy = 'GEAR', name = '没卖过' }, 20000), T.Baited({ strategy = 'GEAR', name = '贵货' }, 20000),
+           T.Baited({ strategy = 'BLUE', name = '老货' }, 200400), T.Baited({ strategy = 'GEAR', name = '老货', marked = 'want' }, 200400),
+           T.Baited({ strategy = 'GEAR', name = '老货', marked = 'want', guard = true }, 50000) }
+    local old = ForeverQuantDB.anchor
+    ForeverQuantDB.anchor = { ['老货'] = { p = 485300 } }
+    BH = { name = '老货', item_id = 101, cost = 500, target = 485300, anchor = 485300, relist = 0.25 }
+    BS = P.Slow(BH)
+    BH2 = { name = '贵货', item_id = 101, cost = 500, target = 90000, anchor = 90000 }
+    BS2 = P.Slow(BH2)
+    BH3 = { name = '老货', item_id = 101, cost = 500, target = 485300, anchor = 485300, blue = true }
+    BS3 = P.Slow(BH3)
+    P.OwnSold, ForeverQuantDB.anchor = real, old""")
+BA = [bool(g.BA[i]) for i in range(1, 8)]; print(BA)
+check("绿装买入闸：50 银的货要 20 金不买；1 金以内照常；没卖出过的超过 1 金不买；自己卖 4 金的 2 金照买；蓝装、亲手标要的不管；保护性收货也拦",
+      BA == [True, False, True, False, False, False, True])
+check("绿装卖货点被别人的挂价带到 48 金（自己只卖 50 银）：不算走差价，目标价拉回自己的成交价；自己真卖过 4 金的 9 金卖货点不动；蓝装不动",
+      (g.BS, g.BH.target, g.BH.anchor, g.BS2, g.BH2.anchor, g.BS3) == (False, 5000, None, True, 90000, True))
 g.ForeverQuantDB.ledger = L.table_from([f"{T}|BUY|101|0|1|1500|x|", f"{T+9}|VENDOR|101|0|1|300|x|"])
 S = Lg.Stats()
 check("卖店记账：收回 3s 算现金，亏 12s 算进净赚，不再压货", (S.back[2], S.profit[2], S.heldCost, S.vendorN[2]) == (300, -1200, 0, 1))

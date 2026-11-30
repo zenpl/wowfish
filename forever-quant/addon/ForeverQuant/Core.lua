@@ -2787,7 +2787,28 @@ function Trade.MarkManual(id, name, price)
     end
 end
 -- 进入"待买"：亮信号请电脑端按键
+-- 绿装买入的最后一道闸：价离谱就不买。2026-11-30 有人把「孤狼之吟游诗人护腕」（我们一直 50 银上下卖）别的后缀挂到 50 金，
+-- 再挂一件 20 金的——"别的热门后缀贵三倍以上"那条规则就把 20 金当成便宜货买了；「猛虎之僧侣之靴」同样被喂了 2.5 / 5 / 3 金。
+-- 我们卖出过的五千多件绿装里，99% 卖价不到 4 金，95% 买入价不到 55 银。所以：
+--   超过 1 金的绿装，只有"这件货我们自己正常卖出过、且这个价不到自己成交价中位的六成"才买；没卖出过的一律不买。
+-- 蓝紫装、配方（各有自己的预算和上限）和你亲手标「要」的不归这里管；保护性收货归这里管。
+Trade.GREEN = { max = 10000, own = 0.6, up = 3 }
+function Trade.Baited(op, price)
+    if not op or op.strategy == "BLUE" or op.manual or (op.marked == "want" and not op.guard) then return false end
+    if (price or 0) <= Trade.GREEN.max then return false end
+    local own = ForeverQuantPricing and ForeverQuantPricing.OwnSold and ForeverQuantPricing.OwnSold(op.name)
+    if own and price <= own * Trade.GREEN.own then return false end
+    return true, own
+end
 function Trade.MakeReady(op, auctionID, price)
+    local bait, own = Trade.Baited(op, price)
+    if bait then
+        if op.key then Trade.done[op.key] = true end
+        for i = #Trade.queue, 1, -1 do if Trade.queue[i] == op then table.remove(Trade.queue, i) end end
+        print(string.format("|cff55ccffFQ|r |cffff8040不买|r %s：要 %s，%s。绿装超过 1 金只认自己的成交价，别人挂多贵不算数。", op.name or "?", SilverText(price),
+            own and ("我们自己卖出的中位才 " .. SilverText(own)) or "这件货我们没正常卖出过"))
+        return
+    end
     Trade.cur, Trade.ready = op, { op = op, auctionID = auctionID, price = price }
     Trade.state, Trade.since = "ready", GetTime()
     print(string.format("|cff55ccffFQ|r |cff40ff40待买|r %s %s  %s → 目标 %s。按 %s 买入。", Stars(op.stars), op.name or "?",
@@ -3706,7 +3727,13 @@ function Trade.Control(name)
     end
     return c
 end
-function Trade.Postable(h) return (h.fail or 0) < 2 and not h.hold and not (h.wait and time() < h.wait) and not Pricing.Behind(h) end
+-- 没挂上两次的货以前就永远不再试了，一直躺在包里（2026-11-30 有 8 件）。多半是当时卡了一下：半小时后再给两次机会，最多这样重来 6 轮。
+function Trade.Retry(h)
+    if h.vendor or (h.fail or 0) < 2 or (h.fail or 0) >= 9 or (h.failRounds or 0) >= 6 then return end
+    if time() - (h.failAt or 0) < 1800 then return end
+    h.fail, h.failRounds = 0, (h.failRounds or 0) + 1
+end
+function Trade.Postable(h) Trade.Retry(h) return (h.fail or 0) < 2 and not h.hold and not (h.wait and time() < h.wait) and not Pricing.Behind(h) end
 -- 「蓝色武器」页每行的「买这把」：买下这把武器现在最便宜的那一件。是你亲手点的，所以不看开关、不看各种上限；
 -- 只保留一条保险：实时最低价不能比这一行显示的现价贵。
 function Trade.BuyBlueRow(r)
@@ -4344,7 +4371,19 @@ function Pricing.Slow(h)                             -- 这件是不是走差价
     -- 只按卖货点分线：5 金以上才走差价。2026-11-22 我曾把 2 金以上的蓝装、配方也算进来，结果「公式：附魔手套 - 高级草药学」
     -- （2 金多一张、一天卖十几张，明明是走量的货）被按住不挂、一次只挂一张，两天攒了几十张在包里。玩家 11-24 指出后改回。
     if a < Pricing.WAIT.big then return false end
-    return true, Trade.recipeById[h.item_id] and true or false
+    local isRecipe = Trade.recipeById[h.item_id] and true or false
+    -- 绿装的卖货点如果是别人的挂价带出来的（我们自己卖出的中位连它的三分之一都不到）：那不是走差价的货，是被带偏了。
+    -- 卖货点作废，按自己的成交价回到走量那条线（2026-11-30：几件 50 银的绿装按 50 金、15 金挂着，一次只挂一件，根本卖不掉）。
+    if not isRecipe and not h.blue then
+        local q = select(3, ItemInfo(h.item_id))
+        local own = (q == nil or q <= 2) and Pricing.OwnSold(h.name)
+        if own and a > own * Trade.GREEN.up then
+            h.anchor, h.target, h.relist, h.post, h.priced_at, h.wait, h.waitLow = nil, own, 0, nil, nil, nil, nil
+            if ForeverQuantDB.anchor then ForeverQuantDB.anchor[h.name or ""] = nil end
+            return false
+        end
+    end
+    return true, isRecipe
 end
 function Pricing.Stocked(h)                          -- 这种货现在手里（待上架）加拍卖行里挂着的一共几件
     local n = 0
@@ -4648,7 +4687,7 @@ local function DoPost(quiet)
                     local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
                     Trade.posting = { h = h, since = GetTime(), bag = bag, slot = slot, link = getLink(bag, slot) }
                 else
-                    h.fail = (h.fail or 0) + 1
+                    h.fail, h.failAt = (h.fail or 0) + 1, time()
                     print("|cff55ccffFQ|r 上架出错：" .. tostring(err))
                 end
                 return
@@ -4714,8 +4753,8 @@ postFrame:SetScript("OnUpdate", function(_, elapsed)
             Trade.posting = nil
             if frame:IsShown() then Refresh() end
         elseif GetTime() - Trade.posting.since > 5 then
-            h.fail = (h.fail or 0) + 1
-            print(string.format("|cff55ccffFQ|r %s 没挂上（第 %d 次）。%s", h.name or "?", h.fail, h.fail >= 2 and "不再自动重试，请手动上架。" or ""))
+            h.fail, h.failAt = (h.fail or 0) + 1, time()
+            print(string.format("|cff55ccffFQ|r %s 没挂上（第 %d 次）。%s", h.name or "?", h.fail, h.fail >= 2 and "半小时后再试。" or ""))
             Trade.posting = nil
         end
         return
