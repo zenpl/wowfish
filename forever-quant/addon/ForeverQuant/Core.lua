@@ -753,6 +753,7 @@ function VIEWS.tod.Rows()
         local w = DB and DB.waveLast and DB.waveLast[id]
         local m = model[id]
         if not (w and time() - (w.t or 0) < 7200) and not m and not held[id] then return end
+        if not held[id] and G and G.IsMat and not G.IsMat(id) then return end        -- 2026-12-01 起这一页只列「高级材料」名单上的和手里压着的
         local live = w and time() - (w.t or 0) < 7200 and w or nil
         local r = T.keep[id] or { item_id = id }
         T.keep[id] = r
@@ -936,9 +937,9 @@ function VIEWS.tod.Texts()
             if r.value and (r.low or 0) > 0 and r.low <= r.value * 0.8 then low = low + 1 end
         end
     end
-    if n == 0 then return "还没有大宗货的行情：打开拍卖行点「扫描存盘」扫一遍。", "点货名展开各段，点某一段收到那一段为止。" end
+    if n == 0 then return "还没有高级材料的行情：打开拍卖行点「扫描存盘」扫一遍。", "点货名展开各段，点某一段收到那一段为止。" end
     local scanAt = ForeverQuantDB and ForeverQuantDB.waveAt
-    return string.format("%d 种 · 挂单是 %s · 现价比估值便宜两成以上的 %d 种（排在前面）", n, scanAt and (Age(scanAt) .. "扫的") or "还没扫过", low)
+    return string.format("%d 种（不主动买，/fq mat 改名单，/fq hoard 囤）· 挂单是 %s · 现价比估值便宜两成以上的 %d 种", n, scanAt and (Age(scanAt) .. "扫的") or "还没扫过", low)
             .. ((ForeverQuantGoods and ForeverQuantDB) and (" · " .. ForeverQuantGoods.Summary()) or ""),
         "估值 = 最近一天扫到的最低价的中位数。段：价差 5% 以内并成一段，绿色 = 比估值便宜两成以上。点货名 = 单独查它现在的挂单并展开；点某一段 = 从最便宜的收到那一段（会先问你）。整轮扫描只逐个看比估值便宜的。"
 end
@@ -977,7 +978,7 @@ VIEWS.blue.tabArmor = MakeTab("蓝甲捡漏", 228, 104, function() ForeverQuantD
 VIEWS.blue.Armor = function() return ForeverQuantDB and ForeverQuantDB.blueKind == "armor" end
 local tabRecipe = MakeTab("", 334, 110, function() Go("recipe") end)
 local tabLedger = MakeTab("买卖记录", 446, 80, function() Go("ledger") end)
-local tabTod = MakeTab("大宗套利", 528, 92, function() Go("tod") end)
+local tabTod = MakeTab("高级材料", 528, 92, function() Go("tod") end)
 local tabBiz = MakeTab("经营总览", 622, 80, function() Go("biz") end)
 local btnAll = StyleToggle(CreateFrame("Button", nil, frame))
 btnAll:SetSize(140, 20); btnAll:SetPoint("BOTTOMRIGHT", -400, 8)
@@ -2110,7 +2111,7 @@ function Refresh()
     end
     if mode == "tod" then
         VIEWS.tod.btn:Show()
-        VIEWS.tod.toggle:Set(ForeverQuantGoods and ForeverQuantGoods.On(), "大宗捡漏"); VIEWS.tod.toggle:Show()
+        VIEWS.tod.toggle:Set(ForeverQuantGoods and ForeverQuantGoods.On(), "材料买卖"); VIEWS.tod.toggle:Show()
     else
         VIEWS.tod.btn:Hide(); VIEWS.tod.toggle:Hide()
     end
@@ -6104,6 +6105,8 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
     elseif cmd == "goods" then                              -- 大宗捡漏：看状态 / 改上限（见 Scan.lua 的 GOODS 段）
         local sub, n = string.match(string.lower(msg or ""), "^%a+%s+(%a+)%s*(%d*)")
         ForeverQuantGoods.Command(sub, tonumber(n))
+    elseif cmd == "mat" then                                -- 高级材料名单：/fq mat 看名单，/fq mat 12363 加进 / 拿出（见 Scan.lua 的 G.Mat）
+        ForeverQuantGoods.Mat(tonumber(arg))
     elseif cmd == "hoard" then                              -- 囤货：/fq hoard 248822 8.5 20 = 死亡莲花每件 8.5 金以下买，买够 20 件，不挂（见 Scan.lua 的 G.Hoard）
         local id, gold, want = string.match(msg or "", "^%a+%s+(%d+)%s*([%d%.]*)%s*(%d*)")
         ForeverQuantGoods.Hoard(tonumber(id), tonumber(gold), tonumber(want))

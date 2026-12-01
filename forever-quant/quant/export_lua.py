@@ -105,6 +105,9 @@ def wave_lines(wave):
                 "season = { " + ", ".join(f"{x:.3f}" for x in (r.get('season') or [])) + " }"]) + " },")
         lines += ["        },"]
         ref = wave.get("ref") or {}                      # 长期平时价（quant/wave.py 的 long_ref）：物品号 -> 铜
+        mats = wave.get("mats") or []                    # 「高级材料」名单（config.toml 的 [wave] mats）
+        if mats:
+            lines += ["        mats = { " + ", ".join(f"[{int(i)}] = true" for i in mats) + " },"]
         lines += ["        ref = { " + ", ".join(f"[{int(k)}] = {int(v)}" for k, v in sorted(ref.items(), key=lambda kv: int(kv[0]))) + " },", "    },"]
     return lines + ["    -- WAVE-END"]
 

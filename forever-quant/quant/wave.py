@@ -92,12 +92,14 @@ def collect(cfg, db, now=None, fetch=None, force=False):
     snap = database.latest_snapshot(db, cfg["market"]["id"])
     if not snap:
         return "还没有行情快照"
-    picked = pick(db, snap["id"], st)
+    mats = [int(i) for i in st.get("mats") or []]
+    # 玩家 2026-12-01：大宗套利改成「高级材料」，只盯点名的那几种（config.toml 的 [wave] mats）；没配名单才按成交额挑
+    picked = [(i, 0) for i in mats] if mats else pick(db, snap["id"], st)
     for iid, turnover in picked:
         db.execute("INSERT INTO wave_items(item_id, turnover, picked_at) VALUES(?,?,?) "
                    "ON CONFLICT(item_id) DO UPDATE SET turnover=excluded.turnover, picked_at=excluded.picked_at", (iid, turnover, now))
     # 名单只进不出：掉出前 top_n 的继续记价，历史才连得上
-    tracked = [r["item_id"] for r in db.execute("SELECT item_id FROM wave_items")]
+    tracked = mats or [r["item_id"] for r in db.execute("SELECT item_id FROM wave_items")]
     marks = ",".join("?" * len(tracked))
     added = 0
     if tracked:
@@ -107,7 +109,7 @@ def collect(cfg, db, now=None, fetch=None, force=False):
             added += cur.rowcount
     getter = fetch or (lambda iid: collector.fetch_detail(cfg, db, iid))
     stale = [r["item_id"] for r in db.execute("SELECT item_id FROM wave_items WHERE COALESCE(series_at,0) < ?",
-                                              (now - st["series_every_hours"] * HOUR,))]
+                                              (now - st["series_every_hours"] * HOUR,)) if not mats or r["item_id"] in mats]
     filled = 0
     for iid in stale:
         try:
@@ -306,7 +308,10 @@ def analyze(cfg, db, now=None):
     st, now = settings(cfg), int(now or time.time())
     cut = cfg["strategy"]["ah_cut"]
     out = []
+    mats = {int(i) for i in st.get("mats") or []}
     for it in db.execute("SELECT * FROM wave_items ORDER BY turnover DESC").fetchall():
+        if mats and it["item_id"] not in mats:
+            continue
         ticks = db.execute("SELECT t, min FROM wave_ticks WHERE item_id=? ORDER BY t", (it["item_id"],)).fetchall()
         hp = hourly([(r["t"], r["min"]) for r in ticks])
         m = fit(hp, level_hours=st["level_hours"], min_hours=st["min_hours"])
@@ -331,7 +336,7 @@ def analyze(cfg, db, now=None):
                         stale=age > 3, season=[round(x, 4) for x in m["season"]], phi=round(m["phi"], 4), **sg, **ds, backtest=bt))
     order = {"买": 0, "卖点": 1, "等": 2, "跌势": 3}
     out.sort(key=lambda r: (r["stale"], order[r["verdict"]], -r["edge"]))
-    res = dict(at=now, market=cfg["market"]["id"], items=out, ref=long_ref(db, now))
+    res = dict(at=now, market=cfg["market"]["id"], items=out, ref=long_ref(db, now), mats=sorted(mats))
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
     return res

@@ -72,11 +72,21 @@ class GoodsTest(unittest.TestCase):
             src = fh.read()
         body = src[src.index("-- GOODS-BEGIN"):src.index("-- GOODS-END")]
         self.L = lua51.LuaRuntime(unpack_returned_tuples=True)
-        self.L.execute(STUB + body + "\nG = ForeverQuantGoods")
+        self.L.execute(STUB + body + "\nG = ForeverQuantGoods; G.AUTO = true")       # 这些测试测的是自动买的规则；默认已经关了（见 test_auto_buy_is_off_by_default）
         self.g = self.L.globals()
 
     def plan(self, tiers, model="{ level = 560, trend = 0.02 }", lim="{ afford = 50000, age = 600 }"):
         return self.L.eval(f"function() local p, why = G.Plan(4338, {tiers}, {model}, {lim}) return p, why end")()
+
+    def test_auto_buy_is_off_by_default(self):
+        """玩家 2026-12-01：大宗不再主动买。标错价的摆在面前也不买；名单外的货不算高级材料，点名囤的算。"""
+        self.L.execute("G.AUTO = false; G.Toggle()")
+        self.consider(MISPRICED)
+        self.L.execute("Tick(); Press()")
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(self.g.G.IsMat(248822)); self.assertFalse(self.g.G.IsMat(4338))
+        self.L.execute("G.Mat(4338)"); self.assertTrue(self.g.G.IsMat(4338))
+        self.L.execute("G.Mat(4338); G.Hoard(4338, 1, 5)"); self.assertTrue(self.g.G.IsMat(4338))
 
     # ---------- 判断规则 ----------
     def test_mispriced_lot_is_bought_whole(self):

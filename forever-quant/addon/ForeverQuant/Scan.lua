@@ -404,8 +404,10 @@ function S.GoodsBrowsed()
     local log, big = ForeverQuantDB.wave, {}
     S.wline, S.wn = {}, 0
     local hoard = (ForeverQuantDB.goods and ForeverQuantDB.goods.hoard) or {}                 -- 点名囤的货：在售再少也看，价到线了最先看明细
+    local G0, mine = ForeverQuantGoods, {}                                                    -- 2026-12-01 起只记、只看「高级材料」名单上的，外加手里还压着的大宗货（要靠现价挂出去）
+    for _, lot in ipairs((ForeverQuantDB.goods and ForeverQuantDB.goods.lots) or {}) do mine[lot.id] = true end
     for id, g in pairs(by) do
-        if g.qty >= GOODS_MIN_QTY or hoard[id] then
+        if (G0 and G0.IsMat and G0.IsMat(id)) or mine[id] or hoard[id] then
             log[#log + 1] = string.format("#WAVE|%d|%d|%d|%d|0|0|0", t, id, g.price, g.qty)
             S.wline[id], S.wn = #log, S.wn + 1
             ForeverQuantDB.waveLast = ForeverQuantDB.waveLast or {}        -- 每种货最近一次扫到的价，「大宗套利」页直接读
@@ -436,8 +438,7 @@ function S.GoodsBrowsed()
             if (h.got or 0) < h.want and g.price <= h.max then S.dq[#S.dq + 1] = g end
         end
     end
-    for _, g in ipairs(big) do if not hoard[g.id] and want[g.id] and cheap(g) and #S.dq < DEPTH_N + 20 then S.dq[#S.dq + 1] = g end end
-    for _, g in ipairs(big) do if not hoard[g.id] and not want[g.id] and cheap(g) and #S.dq < DEPTH_N then S.dq[#S.dq + 1] = g end end
+    for _, g in ipairs(big) do if not hoard[g.id] and #S.dq < DEPTH_N + 20 then S.dq[#S.dq + 1] = g end end      -- 名单就那么十来种：每种都看明细
     ForeverQuantDB.waveAt = t
     S.state = "depth"
 end
@@ -802,7 +803,37 @@ do
     local G = { state = "idle", queue = {} }
     ForeverQuantGoods = G
     local CUT, CHEAP, MAX_CHEAP_QTY, WALL_AT, MIN_NET, MIN_PROFIT = 0.05, 0.6, 100, 200, 0.30, 1000
-    local function Say(msg) print("|cff55ccffFQ|r |cffffd200大宗捡漏|r " .. msg) end
+    local function Say(msg) print("|cff55ccffFQ|r |cffffd200高级材料|r " .. msg) end
+    -- 玩家 2026-12-01：大宗套利不再主动买（盯大宗的脚本太多），整页改成「高级材料」，只盯少量高级材料。
+    -- G.AUTO 关着：标错价、买断低价段、护盘这三种自动买都不做；你点名囤的（G.Hoard）和你在页面上手动点的照买，手里压着的照挂。
+    -- 名单：电脑端 config.toml 的 [wave] mats（导出在 Recommendations 的 wave.mats），没有就用这里的默认；/fq mat 物品ID 在游戏里加减。
+    G.AUTO = false
+    G.MATS = { [248822] = true, [13468] = true, [12363] = true, [12360] = true, [14342] = true, [15409] = true, [15407] = true,
+               [20725] = true, [251290] = true, [248819] = true, [12811] = true, [7080] = true }
+    function G.IsMat(id)
+        local c = ForeverQuantDB and ForeverQuantDB.goods
+        if c and c.hoard and c.hoard[id] then return true end
+        if c and c.mats and c.mats[id] ~= nil then return c.mats[id] end
+        local R = ForeverQuantRecommendations and ForeverQuantRecommendations.wave
+        return ((R and R.mats) or G.MATS)[id] or false
+    end
+    function G.Mat(id)                                   -- /fq mat 物品ID：加进 / 拿出名单；/fq mat：看名单
+        local c = G.Cfg()
+        c.mats = c.mats or {}
+        local nm = function(i) return (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(i)) or ("物品" .. i) end
+        if id then
+            c.mats[id] = not G.IsMat(id)
+            Say(string.format("%s %s。下一轮扫描起生效。", nm(id), c.mats[id] and "加进名单了" or "从名单上拿掉了"))
+            return
+        end
+        local R = ForeverQuantRecommendations and ForeverQuantRecommendations.wave
+        local all, names = {}, {}
+        for i in pairs((R and R.mats) or G.MATS) do all[i] = true end
+        for i in pairs(c.mats) do all[i] = true end
+        for i in pairs(all) do if G.IsMat(i) then names[#names + 1] = nm(i) end end
+        table.sort(names)
+        Say(string.format("盯着 %d 种：%s。/fq mat 物品ID 加减。不主动买；要囤用 /fq hoard。", #names, table.concat(names, "、")))
+    end
     local function Coin(c)
         c = math.floor(c or 0)
         local g, s, k = math.floor(c / 10000), math.floor(c / 100) % 100, c % 100
@@ -1187,6 +1218,7 @@ do
             end
             return
         end
+        if not G.AUTO then return end                    -- 不主动买（见上面 G.AUTO 的说明）
         for _, lot in ipairs(cfg.lots) do
             if lot.id == id then                         -- 手里有这种货：看要不要护盘（货得在背包里、没挂着）
                 local have = (((C_Item and C_Item.GetItemCount) or GetItemCount)(id) or 0) - (lot.base or 0)
@@ -1469,8 +1501,12 @@ do
         if cfg.on then
             G.broken = nil
             if ForeverQuantAction and not ForeverQuantAction.key then ForeverQuantAction.Bind() end
-            Say(string.format("开。两种买法：明显标错价的（比正常价位便宜四成以上、不超过 100 件）；买断低价段（下面一段比上面的厚价位便宜两成以上，整段买下挂到厚价位下面）。都要转手净赚三成以上，单次最多 %s，压货（没挂的 + 挂着没卖的）合计最多 %s（现在压着 %s）。开着拍卖行时每 10 分钟扫一次大宗货。",
-                Coin(cfg.perBuy), Coin(cfg.budget), Coin(G.Held())))
+            if G.AUTO then
+                Say(string.format("开。两种买法：明显标错价的（比正常价位便宜四成以上、不超过 100 件）；买断低价段（下面一段比上面的厚价位便宜两成以上，整段买下挂到厚价位下面）。都要转手净赚三成以上，单次最多 %s，压货（没挂的 + 挂着没卖的）合计最多 %s（现在压着 %s）。开着拍卖行时每 10 分钟扫一次大宗货。",
+                    Coin(cfg.perBuy), Coin(cfg.budget), Coin(G.Held())))
+            else
+                Say(string.format("开。不主动买：只盯名单上的高级材料；你点名囤的（/fq hoard）到线才买，手里压着的 %s 到了卖点照挂。", Coin(G.Held())))
+            end
         else
             for i = #G.queue, 1, -1 do if not G.queue[i].manual then table.remove(G.queue, i) end end
             Say("关。已经买到手的货不会再自动挂，要挂请再打开，或者手动挂。")
@@ -1478,7 +1514,7 @@ do
     end
     function G.Summary()                                 -- 给「大宗套利」页的说明行
         local cfg = G.Cfg()
-        return string.format("捡漏%s · 手里 %d 批（含挂着等结果的），共压 %s / 上限 %s", G.broken and "出错停手了" or (cfg.on and "开" or "关"), #cfg.lots, Coin(G.Held()), Coin(cfg.budget))
+        return string.format("买卖%s · 手里 %d 批（含挂着等结果的），共压 %s / 上限 %s", G.broken and "出错停手了" or (cfg.on and "开" or "关"), #cfg.lots, Coin(G.Held()), Coin(cfg.budget))
     end
     function G.Command(sub, n)                           -- /fq goods [budget 金 | per 金 | drop]
         local cfg = G.Cfg()

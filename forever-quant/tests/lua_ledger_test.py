@@ -1149,6 +1149,8 @@ if g.HAVE_GOODS:
             {price=3088,qty=19},{price=3188,qty=6},{price=3200,qty=1},{price=3700,qty=3},{price=3900,qty=13},{price=4500,qty=4},{price=5100,qty=19},{price=5200,qty=8} } },
           [4338] = { t = now, min = 560, qty = 900 } }
         ForeverQuantGoods.hist = nil
+        ForeverQuantGoods.MATS = { [7079] = true, [4338] = true, [8170] = true, [248822] = true }      -- 2026-12-01 起这一页只列「高级材料」名单上的；这里把测试用的货当成名单
+        for _, r in ipairs(ForeverQuantRecommendations.wave and ForeverQuantRecommendations.wave.items or {}) do ForeverQuantGoods.MATS[r.item_id] = true end
         ForeverQuantDebugTod.cache, ForeverQuantDebugTod.open, ForeverQuantDebugTod.keep = nil, {}, {}
         ForeverQuantDebugGo('tod')
         TR = ForeverQuantDebugTod.Rows()
