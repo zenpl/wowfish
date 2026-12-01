@@ -19,7 +19,7 @@ from . import collector
 SUB = {0: "单手斧", 1: "双手斧", 2: "弓", 3: "枪械", 4: "单手锤", 5: "双手锤", 6: "长柄", 7: "单手剑", 8: "双手剑",
        10: "法杖", 13: "拳套", 15: "匕首", 16: "投掷", 18: "弩", 19: "魔杖"}
 ARMOR_SUB = {0: "首饰", 1: "布甲", 2: "皮甲", 3: "锁甲", 4: "板甲", 6: "盾牌"}
-CACHE_VER = 3                           # 2 = 名单里加了蓝色防具（armor = True）；3 = 武器里加了紫色的（epic = True）
+CACHE_VER = 4                           # 2 = 名单里加了蓝色防具（armor = True）；3 = 武器里加了紫色的（epic = True）；4 = 需要等级放到 60（原来只到 39）
 CACHE = Path(__file__).resolve().parent.parent / "data" / "blue_cache.json"
 
 
@@ -45,7 +45,7 @@ def profile(series):
     return int(statistics.median(mins)), mins[len(mins) // 4], mins[len(mins) * 3 // 4], len(mins), recent
 
 
-def build(cfg, db, snapshot_id, max_req=39, max_age_hours=6, fetch=None, now=None):
+def build(cfg, db, snapshot_id, max_req=60, max_age_hours=6, fetch=None, now=None):
     now = now or time.time()
     if fetch is None and CACHE.exists():
         try:

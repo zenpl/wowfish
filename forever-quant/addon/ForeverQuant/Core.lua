@@ -3517,7 +3517,7 @@ Pool.frame:SetScript("OnUpdate", function(_, elapsed)
             if b.recipe then                                 -- 配方那一遍：9 = 配方，不限品质和等级
                 if not pcall(C_AuctionHouse.SendBrowseQuery, { searchString = "", sorts = {}, filters = {}, itemClassFilters = { { classID = 9 } } }) then b.since = 0 end
             elseif not pcall(C_AuctionHouse.SendBrowseQuery, { searchString = "", sorts = {}, filters = filters,
-                                                           itemClassFilters = { { classID = 2 }, { classID = 4 } }, maxLevel = 39 }) then b.since = 0 end   -- 2 武器 4 护甲
+                                                           itemClassFilters = { { classID = 2 }, { classID = 4 } }, maxLevel = 60 }) then b.since = 0 end   -- 2 武器 4 护甲
         elseif GetTime() - b.since > 8 then                 -- 没回应：算了，下一轮再来
             Pool.bq = nil
             PoolDone()

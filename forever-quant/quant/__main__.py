@@ -410,11 +410,11 @@ def _blue(cfg, db, snap):
         b = bluemod.build(cfg, db, snap["id"])
         if b:
             b["watch"] = list((cfg.get("blue") or {}).get("watch") or [])      # 点名重点盯的蓝色武器（config.toml 的 [blue] watch）
-            # 要读面板的武器：42 级以下的蓝色和绿色武器全部（不管拍卖行现在有没有货），插件把提示文字存下来，
+            # 要读面板的武器：60 级以下（2026-12-01 起，原来到 49）的蓝色和绿色武器全部（不管拍卖行现在有没有货），插件把提示文字存下来，
             # 电脑端拿来比"这把蓝武比同等级段的绿武好多少"
             gdb = bluemod.gear_db(cfg)
             # 蓝色防具也读（2026-11-20 起蓝装另开一页做防具）：它的需求指数只在蓝色防具之间比，绿色防具不用读
-            b["ref_ids"] = sorted(i for i, v in gdb.items() if 5 <= v["req"] <= 49
+            b["ref_ids"] = sorted(i for i, v in gdb.items() if 5 <= v["req"] <= 60
                                   and ((v["cls"] == 2 and v["q"] in (2, 3, 4)) or (v["cls"] == 4 and v["q"] == 3)))
             # 需求指数：按职业的用法给每把蓝武打分（面板来自游戏里读到的提示文字；还没读到就没有）
             sv = gear.find_saved_variables(cfg)
