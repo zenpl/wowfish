@@ -443,8 +443,8 @@ local VIEWS = {
     recipe = {
         list = function() return recipes end,
         cols = {
-            { "配方", 12, 210, function(r) return ItemLink(r.item_id) or r.name end },
-            { "专业", 226, 40, function(r)       -- 专业 + 要的专业等级；橙色 = 火的，紫色 = 高级的
+            { "配方", 12, 190, function(r) return ItemLink(r.item_id) or r.name end },
+            { "专业", 206, 62, function(r)       -- 专业 + 要的专业等级；橙色 = 火的，紫色 = 高级的
                 local t = (r.profession or "") .. ((r.skill or 0) > 0 and r.skill or "")
                 return (r.kind == "hot" and ("|cffff8040" .. t .. "|r")) or (r.kind == "high" and ("|cffa335ee" .. t .. "|r")) or t
             end },
