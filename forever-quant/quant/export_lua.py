@@ -49,12 +49,12 @@ def blue_lines(blue):
     """蓝色武器逐件的价格画像（见 quant/blue.py）。"""
     if not blue or not blue.get("items"):
         return []
-    from .blue import snipe
+    from .blue import snipe, high_armor
     pick = snipe(blue["items"], watch=blue.get("watch") or (), need=blue.get("need") or {})
     lines = ["    blue = {", f"        at = {int(blue['at'])},", "        items = {"]
     for r in blue["items"]:
         sn = pick.get(r["item_id"])
-        extra = [f"ilvl = {r.get('ilvl') or 0}"] + (["armor = true"] if r.get("armor") else []) + (["epic = true"] if r.get("epic") else []) + ([f"snipe = {lua_str(sn[0])}", f"line = {sn[1]}", f"ref = {sn[2]}", f"tier = {lua_str(sn[3])}"] if sn else [])
+        extra = [f"ilvl = {r.get('ilvl') or 0}"] + (["armor = true"] if r.get("armor") else []) + (["epic = true"] if r.get("epic") else []) + (["careful = true"] if high_armor(r) else []) + ([f"snipe = {lua_str(sn[0])}", f"line = {sn[1]}", f"ref = {sn[2]}", f"tier = {lua_str(sn[3])}"] if sn else [])
         nd = (blue.get("need") or {}).get(r["item_id"])
         if nd:
             extra += [f"need = {nd['need']}", f"who = {lua_str(nd['who'])}", f"why = {lua_str(nd['why'].replace(chr(10), ' ## '))}"]

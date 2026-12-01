@@ -1244,7 +1244,9 @@ L.execute("""
     P.SetBudget(500)
     E4 = P.BudgetOk("A", 1000000) == true and P.BudgetOk("A", 1010000) == false and P.BudgetOk("A", 1000000, true) == true
         and P.BudgetOk("C", 100000, nil, true) == true and P.BudgetOk("C", 110000, nil, true) == false and P.BudgetOk("B", 500000) == true and P.BudgetOk("C", 250000) == true and P.BudgetOk("C", 260000) == false
+    E5 = P.BudgetOk("B", 1500000, nil, nil, true) == true and P.BudgetOk("B", 1510000, nil, nil, true) == false and P.BudgetOk("B", 1500000, true, nil, true) == true
     P.SetBudget(old or 30)""")
+check("预算 500 金：高级防具单件 150 金封顶，不分档、紫的也一样", g.E5)
 check("预算 200 金：紫武和 A 档蓝武单件 40 金封顶", g.E1 and g.E2 and g.E3)
 check("预算 500 金：A 档、紫装单件 100 金，B 档 50 金，C 档 25 金，配方单张 10 金", g.E4)
 # 掉落配方买回来在包里：自动排进待上架，目标价 = 平时卖；只认账上从拍卖行买的那几张

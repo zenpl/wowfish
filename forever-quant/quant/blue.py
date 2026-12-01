@@ -106,6 +106,15 @@ def judge(it, cur=None, ah_cut=0.05, min_roi=0.15):
     return "等", net
 
 
+HIGH_REQ, HIGH_MIN_SPD = 40, 2.0
+
+
+def high_armor(it):
+    """高级防具：需要 40 级以上的蓝甲，和所有紫甲。玩家 2026-12-01：可以买，但要更谨慎，价格范围适当放宽。
+    谨慎 = 不分档一律按 C 档的折扣（45%）、一天卖不到 2 件的不盯、游戏里要有 3 件以上同款可比；放宽 = 单件上限是总额的三成。"""
+    return bool(it.get("armor") and (it.get("epic") or (it.get("req") or 0) >= HIGH_REQ))
+
+
 SWEEP_FRAC = {"A": 0.60, "B": 0.55, "C": 0.45}
 
 
@@ -140,9 +149,12 @@ def snipe(items, watch=(), need=None, min_typ=10000):
         if not tier or (it["typ"] < min_typ and it["name"] not in named):
             continue
         spd = it.get("spd") or 0
+        high = high_armor(it)
+        if high and spd < HIGH_MIN_SPD and it["name"] not in named:
+            continue
         tag = "重点" if it["name"] in named else "小号" if it["item_id"] in TWINK else "走量" if spd >= 6 else "指数"
         ref = min(it["typ"], it.get("recent") or it["typ"], it.get("lmed") or it["typ"])
-        out[it["item_id"]] = (tag, int(ref * SWEEP_FRAC[tier]), ref, tier)
+        out[it["item_id"]] = (tag, int(ref * SWEEP_FRAC["C" if high else tier]), ref, tier)
     return out
 
 

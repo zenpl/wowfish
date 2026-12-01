@@ -115,7 +115,7 @@ local function Verdict(op, raw)
     if op.strategy == "BLUE" then
         local P = ForeverQuantPool
         local price = op.max_unit_price or 0
-        if op.blueAuto and P and P.BudgetOk(op.tier, price, op.epic, op.recipe) then return "buy" end
+        if op.blueAuto and P and P.BudgetOk(op.tier, price, op.epic, op.recipe, op.careful) then return "buy" end
         return "look"
     end
     if op.strategy ~= "GEAR" then return "skip" end
@@ -2967,7 +2967,7 @@ local POOL_MIN_STARS, POOL_GAP, POOL_MIN_PROFIT = 2, 2.0, 1500        -- 进池�
 --   C 档：一般              —— 单把最多 2.5 金，45%（只收特别便宜的）
 -- 预算是累计封顶的：C 档合计不超过 5 金，B + C 不超过 15 金，全部加起来不超过 30 金。低档的额度用不完，高档可以用；反过来不行。
 -- 只算插件自动扫进来、还没卖掉的蓝武（待上架、在售、去向不明）；你手动买的和控价的货不占这个预算。
-Pool.BUDGET = { gold = -1, total = 0, cum = { C = 0, B = 0, A = 0 }, unit = { A = 80000, B = 50000, C = 25000 }, unitEpic = 500000, recipeCap = 200000, frac = { A = 0.60, B = 0.55, C = 0.45 } }
+Pool.BUDGET = { gold = -1, total = 0, cum = { C = 0, B = 0, A = 0 }, unit = { A = 80000, B = 50000, C = 25000 }, unitEpic = 500000, unitHigh = 500000, recipeCap = 200000, frac = { A = 0.60, B = 0.55, C = 0.45 } }
 -- 预算是在「蓝装捡漏」页的输入框里填的（金），存盘里记着；默认 30 金。各档的累计上限按比例跟着变：C 占 1/6，B + C 占一半，其余归 A。
 function Pool.SetBudget(gold)
     gold = math.max(0, math.floor(tonumber(gold) or 30))
@@ -2979,6 +2979,9 @@ function Pool.SetBudget(gold)
     -- 一件最多占总额的两成（A 档、紫装），B 档一成，C 档半成。500 金 = 100 / 50 / 25 金。
     B.unit.A, B.unit.B, B.unit.C = math.floor(B.total * 0.20), math.floor(B.total * 0.10), math.floor(B.total * 0.05)
     -- 配方收紧（玩家 2026-11-24：掉落配方降价很快，进货小心）：单张最多总额的半成、合计最多一成（500 金 = 25 金 / 50 金）。
+    -- 高级防具（玩家 2026-12-01：可以买，要更谨慎，价格范围适当放宽）：单件最多总额的三成（500 金 = 150 金）；
+    -- 谨慎体现在买入线上：不分档一律按最严的 C 档折扣（45%），而且要有 3 件以上别的同款可比（别的蓝装是 2 件）。
+    B.unitHigh = math.floor(B.total * 0.30)
     B.unitEpic, B.unitRecipe, B.recipeCap = B.unit.A, math.floor(B.total * 0.02), math.floor(B.total * 0.06)    -- 2026-11-30 玩家：配方出货不好，不进贵的、不进多（原来 5% / 10%）
     return B
 end
@@ -3016,7 +3019,7 @@ function Pool.BlueSpent()               -- 各档现在压着多少：{ A = , B 
 end
 function Pool.BlueHeld() return Pool.BlueSpent().all end
 -- 这一档再花这么多钱行不行：返回 (行不行, 不行的原因)
-function Pool.BudgetOk(tier, price, epic, recipe)
+function Pool.BudgetOk(tier, price, epic, recipe, careful)
     local B, sp = Pool.Budget(), Pool.BlueSpent()
     tier = B.unit[tier] and tier or "C"
     if recipe and (sp.recipe or 0) + price > B.recipeCap then
@@ -3027,6 +3030,8 @@ function Pool.BudgetOk(tier, price, epic, recipe)
         if price > B.unitRecipe then return false, string.format("超过配方单张 %s 的上限", SilverText(B.unitRecipe)) end
         if sp.all + price > B.total then return false, string.format("蓝装 / 配方预算不够了（已压 %s，上限 %s）", SilverText(sp.all), SilverText(B.total)) end
         return true
+    elseif careful then                                  -- 高级防具（40 级以上的蓝甲、所有紫甲）：单件上限放宽，不分档
+        if price > B.unitHigh then return false, string.format("超过高级防具单件 %s 的上限", SilverText(B.unitHigh)) end
     elseif epic then
         if price > B.unitEpic then return false, string.format("超过紫装单件 %s 的上限", SilverText(B.unitEpic)) end
     elseif price > B.unit[tier] then return false, string.format("超过 %s 档单把 %s 的上限", tier, SilverText(B.unit[tier])) end
@@ -3252,7 +3257,7 @@ function Pool.Judge(e, prices)
         local n, wall = #prices - 1, kn.ref0 or kn.target
         kn.ref0 = wall
         if n >= 1 then wall = math.min(wall, prices[1 + math.ceil(n / 2)]) end
-        kn.target, kn.line, kn.wall, kn.others = wall, math.floor(wall * (Pool.BUDGET.frac[kn.tier or "C"] or BLUE_FRAC)), wall, n
+        kn.target, kn.line, kn.wall, kn.others = wall, math.floor(wall * (Pool.BUDGET.frac[kn.careful and "C" or kn.tier or "C"] or BLUE_FRAC)), wall, n
         if kn.ctl then kn.target, kn.line = kn.ctl.ask, kn.ctl.bid end      -- 控价的货不看别人挂多少：低于收货线就提醒
     end
     local profit = math.floor(kn.target * (1 - AH_CUT)) - low
@@ -3284,12 +3289,12 @@ function Pool.Judge(e, prices)
     else
         -- 蓝武的价值看一周的价格记录，不看此刻的同款：两把都挂得便宜是两次机会，不是"它就值这个价"；挂价也不跟着同款往上抬
         op.peer = "weak"
-        op.blueAuto = (kn.others or 0) >= 2 and not kn.ctl
+        op.blueAuto = (kn.others or 0) >= (kn.careful and 3 or 2) and not kn.ctl
         op.ctlBuy = kn.ctl and true or nil                           -- 控价的货：收货线以下的买掉（有件数上限）
         op.reason = string.format("|cff0070dd%s（%s）|r 另 %d 件的中位价 %s，这件只有它的 %d%%%s", kn.recipe and "掉落配方" or kn.armor and "蓝色防具" or "蓝色武器", kn.blue, kn.others or 0, SilverText(kn.target), math.floor(low * 100 / kn.target + 0.5),
-            (not op.blueAuto and " · 可比的太少，只提醒") or (not kn.ctl and select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe)) and (" · " .. select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe)) .. "，只提醒")) or "")
+            (not op.blueAuto and " · 可比的太少，只提醒") or (not kn.ctl and select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) and (" · " .. select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) .. "，只提醒")) or "")
         op.tier = kn.tier or "C"
-        op.epic, op.recipe = kn.epic, kn.recipe
+        op.epic, op.recipe, op.careful = kn.epic, kn.recipe, kn.careful
         Pool.blueOps = Pool.blueOps or {}
         Pool.blueOps[kn.id] = op                                     -- 「蓝装捡漏」页那一行用它（目标卖价、理由、建议）
         op.note = "蓝色武器的超低价单：参照卖价是此刻其它挂单的中位价（不高于行情站一周的价）；没有其它挂单时才用行情站的价。另有两把以上同款可比时，「自动买入」开着就直接买；可比的不足两把时只提醒，要买点「要」。"
@@ -3321,7 +3326,7 @@ function Pool.BlueEntries()
                                       blue = "控价", line = ctl.bid, ctl = ctl }, best = 2, ilvl = r.ilvl or 0, blue = 1 }
         elseif r.snipe and (r.line or 0) > 0 and marks[r.item_id .. ":0"] ~= "no" then
             out[r.item_id] = { kn = { id = r.item_id, name = r.name, suffix = 0, target = r.ref, buy = r.line, best = 2, stars = 2,
-                                      blue = r.snipe .. "·" .. (r.tier or "C") .. "档", line = r.line, tier = r.tier or "C", armor = r.armor, epic = r.epic }, best = 2, ilvl = r.ilvl or 0, blue = 1, spd = r.spd }
+                                      blue = r.snipe .. "·" .. (r.tier or "C") .. "档", line = r.line, tier = r.tier or "C", armor = r.armor, epic = r.epic, careful = r.careful }, best = 2, ilvl = r.ilvl or 0, blue = 1, spd = r.spd }
         end
     end
     return out
