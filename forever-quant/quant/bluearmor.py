@@ -134,7 +134,7 @@ def armors(tips, gdb):
     out = []
     for iid, text in tips.items():
         g = gdb.get(iid)
-        if not g or g["q"] != 3 or g["cls"] != 4:
+        if not g or g["q"] not in (3, 4) or g["cls"] != 4:                 # 蓝甲和紫甲放一起比
             continue
         d = parse_tip(text)
         if not d:

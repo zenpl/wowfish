@@ -19,7 +19,7 @@ from . import collector
 SUB = {0: "单手斧", 1: "双手斧", 2: "弓", 3: "枪械", 4: "单手锤", 5: "双手锤", 6: "长柄", 7: "单手剑", 8: "双手剑",
        10: "法杖", 13: "拳套", 15: "匕首", 16: "投掷", 18: "弩", 19: "魔杖"}
 ARMOR_SUB = {0: "首饰", 1: "布甲", 2: "皮甲", 3: "锁甲", 4: "板甲", 6: "盾牌"}
-CACHE_VER = 4                           # 2 = 名单里加了蓝色防具（armor = True）；3 = 武器里加了紫色的（epic = True）；4 = 需要等级放到 60（原来只到 39）
+CACHE_VER = 5                           # 2 = 名单里加了蓝色防具（armor = True）；3 = 武器里加了紫色的（epic = True）；4 = 需要等级放到 60（原来只到 39）；5 = 防具也收紫色的
 CACHE = Path(__file__).resolve().parent.parent / "data" / "blue_cache.json"
 
 
@@ -63,8 +63,8 @@ def build(cfg, db, snapshot_id, max_req=60, max_age_hours=6, fetch=None, now=Non
     items = []
     for iid, q in quotes.items():
         g = gdb.get(iid)
-        # 武器：蓝色和紫色都看（玩家 2026-11-20 要的，紫武就那么几把，和蓝武一样逐件看）；防具只看蓝色
-        if not g or g["cls"] not in (2, 4) or g["q"] not in ((3, 4) if g["cls"] == 2 else (3,)) or g["req"] > max_req or q["min_buyout"] <= 0:
+        # 武器、防具都是蓝色和紫色都看（紫武 2026-11-20、紫甲 2026-12-01 玩家要的）
+        if not g or g["cls"] not in (2, 4) or g["q"] not in (3, 4) or g["req"] > max_req or q["min_buyout"] <= 0:
             continue
         try:
             d = fetch(iid)

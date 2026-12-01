@@ -3028,7 +3028,7 @@ function Pool.BudgetOk(tier, price, epic, recipe)
         if sp.all + price > B.total then return false, string.format("蓝装 / 配方预算不够了（已压 %s，上限 %s）", SilverText(sp.all), SilverText(B.total)) end
         return true
     elseif epic then
-        if price > B.unitEpic then return false, string.format("超过紫武单把 %s 的上限", SilverText(B.unitEpic)) end
+        if price > B.unitEpic then return false, string.format("超过紫装单件 %s 的上限", SilverText(B.unitEpic)) end
     elseif price > B.unit[tier] then return false, string.format("超过 %s 档单把 %s 的上限", tier, SilverText(B.unit[tier])) end
     local used = { C = sp.C, B = sp.B + sp.C, A = sp.all }
     local order = { C = { "C", "B", "A" }, B = { "B", "A" }, A = { "A" } }

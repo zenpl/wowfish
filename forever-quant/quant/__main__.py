@@ -415,7 +415,7 @@ def _blue(cfg, db, snap):
             gdb = bluemod.gear_db(cfg)
             # 蓝色防具也读（2026-11-20 起蓝装另开一页做防具）：它的需求指数只在蓝色防具之间比，绿色防具不用读
             b["ref_ids"] = sorted(i for i, v in gdb.items() if 5 <= v["req"] <= 60
-                                  and ((v["cls"] == 2 and v["q"] in (2, 3, 4)) or (v["cls"] == 4 and v["q"] == 3)))
+                                  and ((v["cls"] == 2 and v["q"] in (2, 3, 4)) or (v["cls"] == 4 and v["q"] in (3, 4))))
             # 需求指数：按职业的用法给每把蓝武打分（面板来自游戏里读到的提示文字；还没读到就没有）
             sv = gear.find_saved_variables(cfg)
             tips = bluemod.read_tips(sv) if sv else {}
