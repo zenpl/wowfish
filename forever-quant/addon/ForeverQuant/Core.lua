@@ -74,6 +74,7 @@ local function Verdict(op, raw)
     -- 囤够了：同一件货手里加挂着的件数，不超过"最近一天卖出的件数 + 1"（最多 4 件）——再便宜也先不买，免得自己成了最大的卖家却没人接。
     -- （你亲手点「要」的那一下照买；控价的货有自己的件数上限，不走这条）
     local T = ForeverQuantTrade
+    if op.bid then return ((op.max_unit_price or 0) <= op.bid) and "buy" or "look" end      -- 你定了收购价的配方：到价就买（张数在做候选时已经卡过）
     if T and T.Overstocked and not op.ctlBuy and not op.guard and op.marked ~= "no" and T.Overstocked(op.name) then return "full" end
     -- 保护性收货（规则见 Trade.GUARD，条件在做成候选时已经查过）：除非你标了「不要」或这种货流拍太多，就买
     if op.guard and op.marked ~= "no" then return (T and T.Flop and T.Flop(op.name)) and "flop" or "buy" end
@@ -443,10 +444,13 @@ local VIEWS = {
         list = function() return recipes end,
         cols = {
             { "配方", 12, 210, function(r) return ItemLink(r.item_id) or r.name end },
-            { "专业", 226, 40, function(r) return r.profession end },
+            { "专业", 226, 40, function(r) return (r.profession or "") .. (r.kind == "hot" and "|cffff8040火|r" or r.kind == "high" and "|cffa335ee高|r" or "") end },
             -- 只看掉落的配方（商人买得到的不跟了）：在拍卖行低买高卖。平时卖 = 一周每小时最低价的中位，进货线 = 下四分位
             { "现在最低", 270, 84, function(r) return r.min_price > 0 and Money(r.min_price) or "|cff808080无货|r" end },
-            { "进货线", 358, 84, function(r) return Money(r.low or 0) end },
+            { "进货线", 358, 84, function(r)             -- 你定了收购价的显示收购价（见 Trade.SetBid）
+                local b = ForeverQuantDB and ForeverQuantDB.recipeBid and ForeverQuantDB.recipeBid[r.item_id]
+                return b and ("|cffffd040收 " .. SilverText(b.price) .. (b.n > 1 and (" ×" .. b.n) or "") .. "|r") or Money(r.low or 0)
+            end },
             { "平时卖", 446, 84, function(r) return Money(r.typ or 0) end },
             { "现在买净赚", 534, 84, function(r) return r.min_price > 0 and Money(r.net) or "-" end },
             { "在售", 622, 40, function(r) return r.quantity end },
@@ -1775,8 +1779,8 @@ frame.DrawRows = function(view, list)
                 local busy = (T.cur and T.cur.blueRow == op)
                 for _, q in ipairs(T.queue or {}) do if q.blueRow == op then busy = true end end
                 r.nav:SetText(busy and "|cffffd040…|r" or "|cff40ff40买|r"); r.nav:Show()
-            elseif mode == "recipe" and op.vendors and #op.vendors > 0 then
-                r.nav:SetText("导航"); r.nav:Show()
+            elseif mode == "recipe" then                              -- 左键买现在最便宜的那张；右键定收购价
+                r.nav:SetText((op.min_price or 0) > 0 and "|cff40ff40买|r" or "|cff808080收|r"); r.nav:Show()
             elseif mode == "fish" and op.kind == "fish" then
                 local junk = ForeverQuantDB.junk and ForeverQuantDB.junk[op.item_id]
                 r.nav:SetText(junk and "|cffff6060会扔|r" or "保留")
@@ -2057,7 +2061,7 @@ function Refresh()
         btnLive:Show()
         sub:SetText(string.format("价格：%s · 共 %d 种 · 滚轮翻页 · 只看掉落的配方（商人买得到的不跟）· 平时卖 = 一周最低价的中位，进货线 = 下四分位",
             liveAt and ("游戏内刷新于 " .. Age(liveAt)) or ("扫描于 " .. Age(data.prices_at)), #list))
-        foot:SetText(ForeverQuantPool.RecipeState() .. " 打开拍卖行后：点一行搜索；点「刷新配方价格」读当前行情。")
+        foot:SetText(ForeverQuantPool.RecipeState() .. " 行尾按钮：左键买现在最便宜的那张，右键定收购价（/fq bid 物品ID 金 [张数]）。")
     elseif mode == "watch" then
         btnLive:Hide()
         sub:SetText(string.format("价格：%s · 鼠标放到行上看材料明细和保本价 · 「止买线」= 买入价高过它，利润率就不到 15%% 了，别再买",
@@ -2160,6 +2164,11 @@ for i = 1, 40 do                     -- 行按最多 40 行建好，实际显示
             ApplyMarks(gearAll); ApplyMarks(gearBudget)
             local T = ForeverQuantTrade
             if T and r.op.marked == "want" then T.BuyNow(r.op) elseif T then T.Drop(r.op) end
+            Refresh()
+            return
+        end
+        if mode == "recipe" then
+            if button == "RightButton" then ForeverQuantTrade.AskBid(r.op) else ForeverQuantTrade.BuyRecipeRow(r.op) end
             Refresh()
             return
         end
@@ -2821,7 +2830,7 @@ end
 function Trade.Direct(op, best)
     if Trade.state ~= "idle" or not best or not op.ikey or (op.key and Trade.done[op.key]) then return false end
     -- 绿装听「自动买入」的，蓝武听「自动管理蓝装」的，互不相干；你亲手标「要」的两边都买
-    local allowed = op.marked == "want" or (op.strategy == "BLUE" and Trade.blue.buy) or (op.strategy ~= "BLUE" and Trade.on)
+    local allowed = op.marked == "want" or op.bid or (op.strategy == "BLUE" and Trade.blue.buy) or (op.strategy ~= "BLUE" and Trade.on)
     if not allowed or Verdict(op) ~= "buy" then return false end
     if best.buyoutAmount > op.max_unit_price or best.buyoutAmount > GetMoney() then return false end
     if not ForeverQuantAction.key then ForeverQuantAction.Bind() end
@@ -3260,6 +3269,7 @@ function Pool.Judge(e, prices)
         if n >= 1 then wall = math.min(wall, prices[1 + math.ceil(n / 2)]) end
         kn.target, kn.line, kn.wall, kn.others = wall, math.floor(wall * (Pool.BUDGET.frac[kn.careful and "C" or kn.tier or "C"] or BLUE_FRAC)), wall, n
         if kn.ctl then kn.target, kn.line = kn.ctl.ask, kn.ctl.bid end      -- 控价的货不看别人挂多少：低于收货线就提醒
+        if kn.bid then kn.line = kn.bid end                                 -- 你定了收购价的配方：线就是你定的价，不看别人挂多少
     end
     local profit = math.floor(kn.target * (1 - AH_CUT)) - low
     -- 我们正挂着这种货、对方压到了收货线以下：一律按保护性收货走，哪怕它便宜到本来也算"够便宜"。
@@ -3296,6 +3306,10 @@ function Pool.Judge(e, prices)
             (not op.blueAuto and " · 可比的太少，只提醒") or (not kn.ctl and select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) and (" · " .. select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) .. "，只提醒")) or "")
         op.tier = kn.tier or "C"
         op.epic, op.recipe, op.careful = kn.epic, kn.recipe, kn.careful
+        if kn.bid then                                               -- 你定的收购价：算你亲手买的，不看开关、不占蓝装预算、不要求有同款可比
+            op.bid, op.manual, op.blueAuto = kn.bid, true, true
+            op.reason = string.format("|cffffd040配方收购|r 你定的收购价 %s，这张 %s", SilverText(kn.bid), SilverText(low))
+        end
         Pool.blueOps = Pool.blueOps or {}
         Pool.blueOps[kn.id] = op                                     -- 「蓝装捡漏」页那一行用它（目标卖价、理由、建议）
         op.note = "蓝色武器的超低价单：参照卖价是此刻其它挂单的中位价（不高于行情站一周的价）；没有其它挂单时才用行情站的价。另有两把以上同款可比时，「自动买入」开着就直接买；可比的不足两把时只提醒，要买点「要」。"
@@ -3382,8 +3396,14 @@ end
 -- 配方合计压着的本钱不超过 Pool.BUDGET.recipeCap（总额的 6%），单张不超过总额的 2%；手里有一张同款就不再买。归「蓝装买入 / 蓝装上架」两个开关管，占蓝装预算。
 function Pool.RecipeEntries()
     local out, marks = {}, ForeverQuantDB.marks or {}
+    local bids, stock = ForeverQuantDB.recipeBid or {}, Trade.Stock()
     for _, r in ipairs(recipes) do
-        if r.snipe and (r.line or 0) > 0 and marks[r.item_id .. ":0"] ~= "no" then
+        local b = bids[r.item_id]
+        if b and ((stock[r.name] or {}).have or 0) < (b.n or 1) then      -- 你定了收购价的：手里（待上架 + 挂着）不到你要的张数就一直收
+            out[r.item_id] = { kn = { id = r.item_id, name = r.name, suffix = 0, target = r.ref or r.typ or b.price, buy = b.price, best = 2, stars = 2,
+                                      blue = "配方·收购", line = b.price, tier = "C", recipe = true, bid = b.price }, best = 2, ilvl = 0, blue = 1, spd = r.sold_per_day }
+        elseif b then                                                    -- 收够了：这一种先不看
+        elseif r.snipe and (r.line or 0) > 0 and marks[r.item_id .. ":0"] ~= "no" then
             out[r.item_id] = { kn = { id = r.item_id, name = r.name, suffix = 0, target = r.ref, buy = r.line, best = 2, stars = 2,
                                       blue = "配方·C档", line = r.line, tier = "C", recipe = true }, best = 2, ilvl = 0, blue = 1, spd = r.sold_per_day }
         end
@@ -3399,11 +3419,15 @@ function Pool.RecipeState()                -- 配方页底下那行字：自动�
         Pool.recipeAt and string.format("上一遍 %d 秒前，拍卖行有其中 %d 种在卖。", GetTime() - Pool.recipeAt, Pool.recipeSeen or 0) or "这次登录还没扫过配方。")
 end
 function Pool.RecipeResults(results)
-    local ents, q, seen = Pool.RecipeEntries(), {}, 0
+    local ents, q, seen, live = Pool.RecipeEntries(), {}, 0, {}
     Pool.keys = Pool.keys or {}
     for _, r in ipairs(results or {}) do
         local k = r.itemKey
         local e = k and ents[k.itemID]
+        if k and (r.minPrice or 0) > 0 then                 -- 每张配方的查询键和现价都记下：配方页手动买要用，页面上的现价也跟着这一遍更新
+            Pool.keys[k.itemID .. ":0"] = k
+            live[k.itemID] = { price = r.minPrice, qty = r.totalQuantity or 1 }
+        end
         if e and (r.minPrice or 0) > 0 then
             seen = seen + 1
             if not e.low or r.minPrice < e.low then e.low, e.key = r.minPrice, k end
@@ -3416,6 +3440,7 @@ function Pool.RecipeResults(results)
         end
     end
     Pool.recipeSeen, Pool.recipeAt = seen, GetTime()
+    if #(results or {}) > 0 then pcall(ApplyRecipePrices, live) end
     return q
 end
 function Pool.StartBlue(alone)           -- alone = 不是接在快扫后面（全量扫完之后单独来一遍）
@@ -3498,7 +3523,7 @@ Pool.frame:SetScript("OnEvent", function(_, event)
         if gearBudget ~= gearAll then table.insert(gearBudget, 1, op) end
         ApplyMarks(gearAll); ApplyMarks(gearBudget)
         if Trade.Direct(op, best) then                              -- 挂单编号已经在手里：当场进待买，不重查
-        elseif (op.marked == "want" or (op.strategy == "BLUE" and Trade.blue.buy)) and Verdict(op) == "buy" then Trade.BuyNow(op)
+        elseif (op.marked == "want" or op.bid or (op.strategy == "BLUE" and Trade.blue.buy)) and Verdict(op) == "buy" then Trade.BuyNow(op)
         elseif Trade.on then Trade.Enqueue() end
     end
     if #Pool.queue == 0 then Pool.Finish() end
@@ -3762,6 +3787,51 @@ function Trade.BuyBlueRow(r)
         manual = true, reason = "蓝色武器页手动买" }
     Trade.BuyNow(op)
     return true
+end
+-- 配方页每行的按钮（玩家 2026-12-01：配方给一个和大宗一样的手动购买，另外允许手动指定收购价）。
+-- 左键 = 买这张配方现在最便宜的那一张：和「蓝色武器」页的「买」同一条路，亲手点的，不看开关和上限，只保证不比页面上的现价贵。
+function Trade.BuyRecipeRow(r)
+    if not r or (r.min_price or 0) <= 0 then print("|cff55ccffFQ|r 这张配方现在没货（或者现价还没刷新：点「刷新配方价格」）。右键可以定个收购价等它出现。") return false end
+    r.now, r.recent = r.min_price, r.typ
+    return Trade.BuyBlueRow(r)
+end
+-- 收购价：这张配方挂到这个价（含）以下就买，手里（待上架 + 挂着）满 n 张为止。gold 是金，可以带小数；不给或 0 = 取消。
+-- 价是你定的：不看别人挂多少、不看日销、不占蓝装预算，蓝装扫货开着（会扫配方那一遍）就生效。
+function Trade.SetBid(id, gold, n)
+    if not ForeverQuantDB then return end
+    ForeverQuantDB.recipeBid = ForeverQuantDB.recipeBid or {}
+    local bids, name = ForeverQuantDB.recipeBid, nil
+    for _, r in ipairs(recipes) do if r.item_id == id then name = r.name end end
+    if id and gold and gold > 0 then
+        if not name then print("|cff55ccffFQ|r 配方名单上没有 " .. id .. "：只能给名单上的配方定收购价。") return end
+        bids[id] = { price = math.floor(gold * 10000 + 0.5), n = math.max(1, math.floor(n or 1)), name = name }
+        print(string.format("|cff55ccffFQ|r |cffffd040配方收购|r %s：%s 以下就买，手里满 %d 张为止。", name, SilverText(bids[id].price), bids[id].n))
+    elseif id and bids[id] then
+        print(string.format("|cff55ccffFQ|r |cffffd040配方收购|r %s 的收购价取消了。", bids[id].name or id))
+        bids[id] = nil
+    else
+        local k = 0
+        for bid, b in pairs(bids) do k = k + 1; print(string.format("|cff55ccffFQ|r |cffffd040配方收购|r %s（%d）：%s 以下，%d 张。", b.name or "?", bid, SilverText(b.price), b.n or 1)) end
+        if k == 0 then print("|cff55ccffFQ|r 还没给哪张配方定收购价。配方页行尾按钮右键，或者 /fq bid 物品ID 金 [张数]；/fq bid 物品ID 0 取消。") end
+    end
+    if ForeverQuantPool then ForeverQuantPool.blueHeldAt = nil end
+end
+function Trade.AskBid(r)                                   -- 配方页右键：弹个框填收购价
+    if not (r and r.item_id) then return end
+    local ok = pcall(function()
+        StaticPopupDialogs["FOREVERQUANT_BID"] = StaticPopupDialogs["FOREVERQUANT_BID"] or {
+            text = "%s\n收购价（金，可以带小数；填 0 取消）。要收多张：价 空格 张数",
+            button1 = "定", button2 = "算了", hasEditBox = true, timeout = 0, whileDead = true, hideOnEscape = true,
+            OnAccept = function(self, d)
+                local box = self.editBox or self.EditBox
+                local g, n = string.match(box and box:GetText() or "", "^%s*([%d%.]+)%s*(%d*)")
+                Trade.SetBid(d, tonumber(g) or 0, tonumber(n))
+            end,
+        }
+        local dlg = StaticPopup_Show("FOREVERQUANT_BID", r.name or tostring(r.item_id))
+        if dlg then dlg.data = r.item_id end
+    end)
+    if not ok then print("|cff55ccffFQ|r 弹不出输入框，用命令：/fq bid " .. r.item_id .. " 金 [张数]") end
 end
 -- 每种货（按名字）手里有几件（待上架 + 挂着的）、最近一天真卖出几件。翻账本比较费，五秒内重复问就用上次的
 Trade.STOCK_MAX, Trade.STOCK_FAST = 2, 2
@@ -6105,6 +6175,9 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
     elseif cmd == "goods" then                              -- 大宗捡漏：看状态 / 改上限（见 Scan.lua 的 GOODS 段）
         local sub, n = string.match(string.lower(msg or ""), "^%a+%s+(%a+)%s*(%d*)")
         ForeverQuantGoods.Command(sub, tonumber(n))
+    elseif cmd == "bid" then                                -- 配方收购价：/fq bid 13493 60 = 这张配方 60 金以下就买 1 张；/fq bid 13493 60 2 收两张；/fq bid 13493 0 取消；/fq bid 看名单
+        local id, gold, n = string.match(msg or "", "^%a+%s+(%d+)%s*([%d%.]*)%s*(%d*)")
+        ForeverQuantTrade.SetBid(tonumber(id), tonumber(gold), tonumber(n))
     elseif cmd == "mat" then                                -- 高级材料名单：/fq mat 看名单，/fq mat 12363 加进 / 拿出（见 Scan.lua 的 G.Mat）
         ForeverQuantGoods.Mat(tonumber(arg))
     elseif cmd == "hoard" then                              -- 囤货：/fq hoard 248822 8.5 20 = 死亡莲花每件 8.5 金以下买，买够 20 件，不挂（见 Scan.lua 的 G.Hoard）

@@ -113,8 +113,18 @@ class RecipeDropTest(unittest.TestCase):
             if getattr(self, "refuse_after", 99) < len(asked):
                 raise OSError("HTTP 429")
             return self.series
-        out, n_vendor, self.waiting = gear.recipe_drops(self.db, 1, 7, {"ah_cut": 0.05, "min_roi": 0.15}, FakeVendors(sold), fetch, cache=cache)
+        out, n_vendor, self.waiting = gear.recipe_drops(self.db, 1, 7, {"ah_cut": 0.05, "min_roi": 0.15}, FakeVendors(sold), fetch, cache=cache, pick=getattr(self, "pick", False))
         return out, n_vendor, asked
+
+    def test_only_hot_and_high_recipes_are_watched(self):
+        """玩家 2026-12-01：不要全盯，只看火的（日销 20+、2 金以上）和高级的（拿价格当替身：20 金以上、日销 3+）。"""
+        for iid, med, spd in ((6, 30000, 40), (7, 300000, 4), (8, 300000, 1), (9, 15000, 40)):
+            self.db.execute("INSERT INTO recipes VALUES (1, ?, 1, 3, 20000, 500, ?)", (iid, f"配方{iid}"))
+            self.db.execute("INSERT INTO quotes VALUES (7, ?, ?, 20000, ?, 3)", (iid, med, spd))
+        self.pick = True
+        out, _, asked = self.run_it({})
+        self.assertEqual({r["item_id"]: r["kind"] for r in out}, {6: "hot", 7: "high"})      # 2、4 不火也不贵；8 走不动；9 太便宜
+        self.assertEqual(sorted(asked), [6, 7])
 
     def test_vendor_recipes_dropped_whichever_faction_sells(self):
         out, n_vendor, asked = self.run_it({(1, "A"): [{"name": "某联盟商人"}]})

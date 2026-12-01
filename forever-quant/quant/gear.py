@@ -313,9 +313,25 @@ RECIPE_SNIPE_SPD, RECIPE_SNIPE_FRAC, RECIPE_SNIPE_STEADY = 5.0, 0.45, 0.97
 # 特别热门 = 日销 20 张以上，照旧按参照卖价的 45% 进；其余的要特别便宜 = 不到参照卖价的三成才进。
 RECIPE_HOT_SPD, RECIPE_CHEAP_FRAC = 20.0, 0.30
 RECIPE_CACHE = Path(__file__).resolve().parent.parent / "data" / "recipe_cache.json"
+# 2026-12-01 玩家：不要全盯，只分析市面上比较火的和高级别的配方。
+#   火 = 日销 20 张以上、一周中位价 2 金以上，按一天的成交额取前 25 种；
+#   高级 = 一周中位价 20 金以上、日销 3 张以上（没在"火"里的），按价取前 15 种。
+# 行情里没有配方要求的专业等级，"高级别"是拿价格当替身的：贵的基本就是高等级的。
+RECIPE_HOT = dict(spd=20.0, typ=20000, n=25)
+RECIPE_HIGH = dict(typ=200000, spd=3.0, n=15)
 
 
-def recipe_drops(db, scan_id, snapshot_id, s, vendor_db, fetch, min_typ=10000, min_spd=1.0, max_age_hours=24, max_fetch=100, now=None, cache=RECIPE_CACHE):
+def recipe_pick(cand, hot=RECIPE_HOT, high=RECIPE_HIGH):
+    """cand: [(配方行, 行情行, unknown)] -> 同样的元组后面加一项 "hot" / "high"，只留点了名的。"""
+    turnover = lambda x: x[1]["median7d"] * x[1]["sold_per_day"]
+    h = sorted((c for c in cand if c[1]["sold_per_day"] >= hot["spd"] and c[1]["median7d"] >= hot["typ"]), key=turnover, reverse=True)[:hot["n"]]
+    took = {c[0]["item_id"] for c in h}
+    g = sorted((c for c in cand if c[0]["item_id"] not in took and c[1]["median7d"] >= high["typ"] and c[1]["sold_per_day"] >= high["spd"]),
+               key=lambda x: -x[1]["median7d"])[:high["n"]]
+    return [c + ("hot",) for c in h] + [c + ("high",) for c in g]
+
+
+def recipe_drops(db, scan_id, snapshot_id, s, vendor_db, fetch, min_typ=10000, min_spd=1.0, max_age_hours=24, max_fetch=100, now=None, cache=RECIPE_CACHE, pick=True):
     """只能靠掉落拿到的配方（两边阵营的商人都不卖的），在拍卖行低买高卖。商人买得到的一律不看（玩家 2026-11-20 定的）。
 
     和蓝武同一套看法（blue.profile / blue.judge）：平时卖 = 一周每小时最低价的中位，进货线 = 下四分位。
@@ -341,9 +357,10 @@ def recipe_drops(db, scan_id, snapshot_id, s, vendor_db, fetch, min_typ=10000, m
         q = quotes.get(r["item_id"])
         if q and (q["median7d"] or 0) >= min_typ and (q["sold_per_day"] or 0) >= min_spd:
             cand.append((r, q, vh is None))
+    cand = recipe_pick(cand) if pick else [c + ("",) for c in cand]
     cand.sort(key=lambda x: -(x[1]["median7d"] * min(x[1]["sold_per_day"], 20)))
     out, keep, fetched, blocked, waiting = [], {}, 0, False, 0
-    for r, q, unknown in cand:
+    for r, q, unknown, kind in cand:
         iid = r["item_id"]
         c = cached.get(str(iid))
         if not c or now - c.get("at", 0) >= max_age_hours * 3600:
@@ -373,7 +390,7 @@ def recipe_drops(db, scan_id, snapshot_id, s, vendor_db, fetch, min_typ=10000, m
         # 2026-11-24 收紧（玩家：掉落配方降价很快，进货小心）：最近一天的价比一周中位低 3% 以上就算在跌，不点名（原来容忍到一成半）。
         sn = (q["sold_per_day"] or 0) >= RECIPE_SNIPE_SPD and recent >= typ * RECIPE_SNIPE_STEADY and ref >= min_typ
         frac = RECIPE_SNIPE_FRAC if (q["sold_per_day"] or 0) >= RECIPE_HOT_SPD else RECIPE_CHEAP_FRAC
-        out.append(dict(snipe=sn, line=int(ref * frac) if sn else 0, ref=ref,
+        out.append(dict(snipe=sn, line=int(ref * frac) if sn else 0, ref=ref, kind=kind,
                         item_id=iid, name=r["name"], profession=PROFESSION.get(r["subclass_id"], "?"), min_price=cur, quantity=q["quantity"] or 0,
                         typ=min(typ, recent), low=low, high=high, net=net, verdict=verdict, sold_per_day=q["sold_per_day"] or 0,
                         cost=cur, source="unknown" if unknown else "none", vendors="", vendor_list=[]))

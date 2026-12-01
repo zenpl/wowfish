@@ -231,7 +231,7 @@ def export(orders, names, market, generated_at, prices_at, path=OUT, recipes=Non
             f"item_id = {r['item_id']}", f"name = {lua_str(r['name'])}", f"profession = {lua_str(r['profession'])}",
             f"cost = {r['cost']}", f"min_price = {r['min_price']}", f"net = {r['net']}",
             f"quantity = {r['quantity']}", f"sold_per_day = {spd}",
-            f"typ = {r.get('typ') or 0}", f"low = {r.get('low') or 0}", f"verdict = {lua_str(r.get('verdict') or '')}",
+            f"typ = {r.get('typ') or 0}", f"low = {r.get('low') or 0}", f"kind = {lua_str(r.get('kind') or '')}", f"verdict = {lua_str(r.get('verdict') or '')}",
             *([f"snipe = true", f"line = {r['line']}", f"ref = {r['ref']}"] if r.get("snipe") else []),
             "vendors = { " + ", ".join(
                 "{ " + ", ".join([f"map = {v.get('map') or 0}", f"x = {v['x'] if v.get('x') is not None else 0}",

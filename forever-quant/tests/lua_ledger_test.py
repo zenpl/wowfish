@@ -1150,6 +1150,7 @@ if g.HAVE_GOODS:
           [4338] = { t = now, min = 560, qty = 900 } }
         ForeverQuantGoods.hist = nil
         ForeverQuantGoods.MATS = { [7079] = true, [4338] = true, [8170] = true, [248822] = true }      -- 2026-12-01 起这一页只列「高级材料」名单上的；这里把测试用的货当成名单
+        if ForeverQuantRecommendations.wave then ForeverQuantRecommendations.wave.mats = nil end                    -- 电脑端导出的名单优先于默认名单：这里不用它
         for _, r in ipairs(ForeverQuantRecommendations.wave and ForeverQuantRecommendations.wave.items or {}) do ForeverQuantGoods.MATS[r.item_id] = true end
         ForeverQuantDebugTod.cache, ForeverQuantDebugTod.open, ForeverQuantDebugTod.keep = nil, {}, {}
         ForeverQuantDebugGo('tod')
