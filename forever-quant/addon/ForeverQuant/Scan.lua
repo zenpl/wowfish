@@ -403,8 +403,9 @@ function S.GoodsBrowsed()
     ForeverQuantDB.wave = ForeverQuantDB.wave or {}
     local log, big = ForeverQuantDB.wave, {}
     S.wline, S.wn = {}, 0
+    local hoard = (ForeverQuantDB.goods and ForeverQuantDB.goods.hoard) or {}                 -- 点名囤的货：在售再少也看，价到线了最先看明细
     for id, g in pairs(by) do
-        if g.qty >= GOODS_MIN_QTY then
+        if g.qty >= GOODS_MIN_QTY or hoard[id] then
             log[#log + 1] = string.format("#WAVE|%d|%d|%d|%d|0|0|0", t, id, g.price, g.qty)
             S.wline[id], S.wn = #log, S.wn + 1
             ForeverQuantDB.waveLast = ForeverQuantDB.waveLast or {}        -- 每种货最近一次扫到的价，「大宗套利」页直接读
@@ -428,8 +429,15 @@ function S.GoodsBrowsed()
         G.keys = G.keys or {}
         for _, g in ipairs(big) do G.keys[g.id] = g.key end
     end
-    for _, g in ipairs(big) do if want[g.id] and cheap(g) and #S.dq < DEPTH_N + 20 then S.dq[#S.dq + 1] = g end end
-    for _, g in ipairs(big) do if not want[g.id] and cheap(g) and #S.dq < DEPTH_N then S.dq[#S.dq + 1] = g end end
+    for _, g in ipairs(big) do
+        local h = hoard[g.id]
+        if h then
+            want[g.id] = nil
+            if (h.got or 0) < h.want and g.price <= h.max then S.dq[#S.dq + 1] = g end
+        end
+    end
+    for _, g in ipairs(big) do if not hoard[g.id] and want[g.id] and cheap(g) and #S.dq < DEPTH_N + 20 then S.dq[#S.dq + 1] = g end end
+    for _, g in ipairs(big) do if not hoard[g.id] and not want[g.id] and cheap(g) and #S.dq < DEPTH_N then S.dq[#S.dq + 1] = g end end
     ForeverQuantDB.waveAt = t
     S.state = "depth"
 end
@@ -807,6 +815,7 @@ do
         local c = ForeverQuantDB.goods
         if not c.v2 then c.v2, c.budget, c.perBuy = true, 1000000, 400000 end       -- 2026-11-16 玩家定的：压货上限 100 金，单次 40 金
         c.budget, c.perBuy, c.lots, c.posted = c.budget or 1000000, c.perBuy or 400000, c.lots or {}, c.posted or {}
+        c.hoard = c.hoard or {}
         return c
     end
     function G.On() return ForeverQuantDB and ForeverQuantDB.goods and ForeverQuantDB.goods.on and not G.broken or false end
@@ -1111,6 +1120,51 @@ do
         Say(string.format("手动收 %s：%d 件共 %s，排队买入。", name, sg.cumQty, Coin(sg.cumCost)))
         return true
     end
+    -- 囤货（玩家 2026-12-01 要的，第一件是死亡莲花）：你点名的货，挂单价到了你定的线以下就买，买够你要的件数为止。
+    -- 买到的不进名单、不会自动挂，留给你自己处理。线和件数是你定的：不看模型、不看平时价、不管跌不跌，
+    -- 也不受单次 / 压货上限管，只看身上的钱（留 1 金）。捡漏开关要开着。点了名的货不再做转手。
+    -- 返回 计划；或者 nil 加一句为什么没买。
+    function G.HoardPlan(id, tiers)
+        local h = G.Cfg().hoard[id]
+        if not h then return nil, "没点名" end
+        local need = h.want - (h.got or 0)
+        if need <= 0 then return nil, string.format("%d 件已经囤够了", h.want) end
+        local money, qty, cost = (GetMoney() or 0) - 10000, 0, 0
+        for _, p in ipairs(G.queue) do money = money - p.cost end
+        for _, t in ipairs(tiers) do
+            if t.price > h.max or (t.own or 0) > 0 then break end
+            local n = math.min(t.qty, need - qty, math.floor((money - cost) / t.price))
+            if n <= 0 then break end
+            qty, cost = qty + n, cost + n * t.price
+        end
+        if qty <= 0 then
+            if tiers[1] and tiers[1].price <= h.max then return nil, "钱不够，或者最便宜的是我们自己挂的" end
+            return nil, string.format("现在最低 %s，线是 %s，等", Coin(tiers[1] and tiers[1].price or 0), Coin(h.max))
+        end
+        return { id = id, name = h.name or ("物品" .. id), qty = qty, cost = cost, sell = 0, wall = 0, net = 0, hoard = true }
+    end
+    function G.Hoard(id, gold, want)                     -- /fq hoard 物品ID 每件最高价(金) 件数 · /fq hoard 物品ID off · /fq hoard
+        local hoard = G.Cfg().hoard
+        if id and gold and want and gold > 0 and want > 0 then
+            local old = hoard[id] or {}
+            hoard[id] = { max = math.floor(gold * 10000 + 0.5), want = want, got = old.got or 0, cost = old.cost or 0, t = old.t or time(),
+                name = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(id)) or old.name or ("物品" .. id) }
+        elseif id and hoard[id] then
+            local h = hoard[id]
+            Say(string.format("不囤 %s 了（已经买了 %d 件共 %s，都在你手里，不会自动挂）。", h.name, h.got or 0, Coin(h.cost or 0)))
+            hoard[id] = nil
+        elseif id then Say("囤货名单上没有这件货。用法：/fq hoard 物品ID 每件最高价(金) 件数")
+        end
+        local n = 0
+        for hid, h in pairs(hoard) do
+            n = n + 1
+            if h.name == "物品" .. hid then h.name = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(hid)) or h.name end      -- 点名时游戏还没缓存到名字
+            local w = ForeverQuantDB.waveLast and ForeverQuantDB.waveLast[hid]
+            Say(string.format("囤 %s（%d）：每件 %s 以下才买，要 %d 件，已买 %d 件共 %s%s%s", h.name, hid, Coin(h.max), h.want, h.got or 0, Coin(h.cost or 0),
+                w and (" · 上次扫到最低 " .. Coin(w.min)) or "", G.On() and "" or " · |cffff4040捡漏开关没开，不会买|r"))
+        end
+        if n == 0 and not id then Say("囤货名单是空的。用法：/fq hoard 物品ID 每件最高价(金) 件数 · /fq hoard 物品ID off") end
+    end
     -- 扫描读到一件货的挂单明细时调（Scan.lua 的 S.GoodsDepth）
     function G.Consider(id, tiers)
         if not G.On() then return end
@@ -1123,6 +1177,16 @@ do
         -- 这件货手里还有没挂出去的：等它挂出去再买下一批（挂的时候按"背包里比买之前多出来的"认货，两批混在一起就认不清了）
         for _, p in ipairs(G.queue) do if p.id == id then return end end
         if G.cur and G.cur.id == id then return end
+        if cfg.hoard[id] then                            -- 你点名囤的货：只按囤货线买，不做转手（囤的和转手的混在背包里认不清）
+            local hp, why = G.HoardPlan(id, tiers)
+            G.lastWhy = G.lastWhy or {}
+            if hp then G.lastWhy[id] = nil else G.lastWhy[id] = "囤货：" .. why end
+            if hp then
+                G.queue[#G.queue + 1] = hp
+                Say(string.format("囤 %s：%s 以下有 %d 件共 %s，排队买入（买到不挂）。", hp.name, Coin(cfg.hoard[id].max), hp.qty, Coin(hp.cost)))
+            end
+            return
+        end
         for _, lot in ipairs(cfg.lots) do
             if lot.id == id then                         -- 手里有这种货：看要不要护盘（货得在背包里、没挂着）
                 local have = (((C_Item and C_Item.GetItemCount) or GetItemCount)(id) or 0) - (lot.base or 0)
@@ -1254,6 +1318,14 @@ do
     local function Bought(total)
         local c, cfg = G.cur, G.Cfg()
         local cost = total or c.quote or c.cost
+        if c.hoard then                                  -- 囤的：只记数，不进名单、不挂
+            local h = cfg.hoard[c.id]
+            if h then h.got, h.cost = (h.got or 0) + c.qty, (h.cost or 0) + cost end
+            Say(string.format("|cff40ff40囤到|r %s ×%d，花了 %s（均价 %s）。%s去邮箱取，不会自动挂。", c.name, c.qty, Coin(cost), Coin(cost / c.qty),
+                h and string.format("一共 %d / %d 件。", h.got, h.want) or ""))
+            G.state, G.cur = "idle", nil
+            return
+        end
         local held
         if c.support then for _, lot in ipairs(cfg.lots) do if lot.id == c.id then held = lot end end end
         if held then                                     -- 护盘买的：并进手里那一批（成本合在一起算），取回来后整批按新挂价挂

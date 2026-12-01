@@ -6099,6 +6099,9 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
     elseif cmd == "goods" then                              -- 大宗捡漏：看状态 / 改上限（见 Scan.lua 的 GOODS 段）
         local sub, n = string.match(string.lower(msg or ""), "^%a+%s+(%a+)%s*(%d*)")
         ForeverQuantGoods.Command(sub, tonumber(n))
+    elseif cmd == "hoard" then                              -- 囤货：/fq hoard 248822 8.5 20 = 死亡莲花每件 8.5 金以下买，买够 20 件，不挂（见 Scan.lua 的 G.Hoard）
+        local id, gold, want = string.match(msg or "", "^%a+%s+(%d+)%s*([%d%.]*)%s*(%d*)")
+        ForeverQuantGoods.Hoard(tonumber(id), tonumber(gold), tonumber(want))
     elseif cmd == "wire" then                               -- 像素通道：重发 / 测试 / 换编码（见 Scan.lua 的 WIRE 段）
         ForeverQuantWire.Command(string.match(string.lower(msg or ""), "^%a+%s+(%w+)"))
     elseif cmd == "cal" then                                -- 像素通道的颜色校准：在左上角画一张色卡（见 Scan.lua 末尾）

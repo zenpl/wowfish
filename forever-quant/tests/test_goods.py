@@ -269,6 +269,26 @@ class GoodsTest(unittest.TestCase):
         self.L.execute("ForeverQuantRecommendations.wave.ref = { [273295] = 150 }")
         self.assertEqual(self.g.G.BuyRef(273295), 180)                                         # 长期平时价 1.5 银：最多按它的 1.2 倍
 
+    def test_hoard_buys_under_the_line_and_never_posts(self):
+        """2026-12-01 死亡莲花：点名囤的货，线以下的买、买够为止，买到的不进名单不挂；线以上的不动。"""
+        self.L.execute("G.Toggle(); G.Hoard(248822, 8.5, 20)")
+        book = "{ {price=79000, qty=6}, {price=84000, qty=5}, {price=90000, qty=40} }"
+        self.L.execute(f"G.Consider(248822, {book}); NOW_BOOK[248822] = {book}; ForeverQuantDB.waveAt = NOW")
+        self.L.execute("Tick(); Tick(); Press()")
+        self.assertEqual(self.calls(), ["start 248822 11"])
+        self.L.execute('Fire("COMMODITY_PRICE_UPDATED", 79000 * 6 + 84000 * 5, 79000 * 6 + 84000 * 5); Press(); Fire("COMMODITY_PURCHASE_SUCCEEDED")')
+        h = self.g.ForeverQuantDB.goods.hoard[248822]
+        self.assertEqual((h.got, h.cost), (11, 79000 * 6 + 84000 * 5))
+        self.assertEqual(len(self.g.ForeverQuantDB.goods.lots), 0)
+        self.L.execute("BAG[248822] = 11; Tick(); Tick(); Press()")
+        self.assertEqual(self.calls(), ["start 248822 11", "confirm 248822 11"])                # 取回背包也不挂
+        self.L.execute("G.Consider(248822, { {price=90000, qty=40} })")
+        self.assertIn("等", self.g.G.lastWhy[248822])
+        self.L.execute("G.Consider(248822, { {price=70000, qty=40} }); ")
+        self.assertEqual(self.g.G.queue[1].qty, 9)                                             # 只补还差的 9 件
+        self.L.execute("G.queue = {}; G.Hoard(248822)")
+        self.assertIsNone(self.g.ForeverQuantDB.goods.hoard[248822])
+
     # ---------- 买断低价段 ----------
     GLOBE = "{ {price=3088,qty=19}, {price=3188,qty=6}, {price=3200,qty=1}, {price=3700,qty=3}, {price=3900,qty=13}, {price=4500,qty=4}, {price=5100,qty=19}, {price=5200,qty=8}, {price=5400,qty=13}, {price=5498,qty=79}, {price=5998,qty=60} }"
 
