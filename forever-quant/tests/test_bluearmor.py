@@ -113,7 +113,7 @@ class RecipeDropTest(unittest.TestCase):
             if getattr(self, "refuse_after", 99) < len(asked):
                 raise OSError("HTTP 429")
             return self.series
-        out, n_vendor, self.waiting = gear.recipe_drops(self.db, 1, 7, {"ah_cut": 0.05, "min_roi": 0.15}, FakeVendors(sold), fetch, cache=cache, pick=getattr(self, "pick", False))
+        out, n_vendor, self.waiting = gear.recipe_drops(self.db, 1, 7, {"ah_cut": 0.05, "min_roi": 0.15}, FakeVendors(sold), fetch, cache=cache, pick=getattr(self, "pick", False), skill=getattr(self, "skill", None))
         return out, n_vendor, asked
 
     def test_only_hot_and_high_recipes_are_watched(self):
@@ -125,6 +125,10 @@ class RecipeDropTest(unittest.TestCase):
         out, _, asked = self.run_it({})
         self.assertEqual({r["item_id"]: r["kind"] for r in out}, {6: "hot", 7: "high"})      # 2、4 不火也不贵；8 走不动；9 太便宜
         self.assertEqual(sorted(asked), [6, 7])
+        # 读到了专业等级就按等级分：275 以上、5 金以上、日销 3+ 才算高级——4 号 6 金但要 300 级，算；7 号贵但只要 200 级，不算
+        self.skill = {4: 300, 7: 200, 2: 150}
+        out, _, _ = self.run_it({})
+        self.assertEqual({r["item_id"]: (r["kind"], r["skill"]) for r in out}, {6: ("hot", 0), 4: ("high", 300)})
 
     def test_vendor_recipes_dropped_whichever_faction_sells(self):
         out, n_vendor, asked = self.run_it({(1, "A"): [{"name": "某联盟商人"}]})

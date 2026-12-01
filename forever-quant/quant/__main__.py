@@ -201,7 +201,8 @@ def cmd_gear(cfg, db, a):
             time.sleep(0.15)
             return collector.fetch_detail(cfg, db, iid)
         try:
-            recs, n_vendor, n_wait = gear.recipe_drops(db, cur["id"], snap["id"], cfg["strategy"], vdb, _detail)
+            from . import profdb
+            recs, n_vendor, n_wait = gear.recipe_drops(db, cur["id"], snap["id"], cfg["strategy"], vdb, _detail, skill=profdb.recipe_skill(cfg))
             print(f"\n掉落配方（拍卖行低买高卖）：在售配方 {n_rec} 种，其中商人有卖的 {n_vendor} 种不看；掉落的里一周中位价 1 金以上、日销 1 张以上、有一周行情的 {len(recs)} 种"
                   + (f"；另有 {n_wait} 种这次没拉到行情（一次最多拉 100 种，或者行情站拒了），下一轮接着拉" if n_wait else ""))
             print(f"   {'配方':<28}{'专业':<5}{'现在最低':>10}{'进货线':>10}{'平时卖':>10}{'净赚':>10}{'在售':>5}{'日销':>7}  结论")

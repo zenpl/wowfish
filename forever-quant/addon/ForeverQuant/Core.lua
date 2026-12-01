@@ -444,7 +444,10 @@ local VIEWS = {
         list = function() return recipes end,
         cols = {
             { "配方", 12, 210, function(r) return ItemLink(r.item_id) or r.name end },
-            { "专业", 226, 40, function(r) return (r.profession or "") .. (r.kind == "hot" and "|cffff8040火|r" or r.kind == "high" and "|cffa335ee高|r" or "") end },
+            { "专业", 226, 40, function(r)       -- 专业 + 要的专业等级；橙色 = 火的，紫色 = 高级的
+                local t = (r.profession or "") .. ((r.skill or 0) > 0 and r.skill or "")
+                return (r.kind == "hot" and ("|cffff8040" .. t .. "|r")) or (r.kind == "high" and ("|cffa335ee" .. t .. "|r")) or t
+            end },
             -- 只看掉落的配方（商人买得到的不跟了）：在拍卖行低买高卖。平时卖 = 一周每小时最低价的中位，进货线 = 下四分位
             { "现在最低", 270, 84, function(r) return r.min_price > 0 and Money(r.min_price) or "|cff808080无货|r" end },
             { "进货线", 358, 84, function(r)             -- 你定了收购价的显示收购价（见 Trade.SetBid）
