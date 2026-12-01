@@ -902,7 +902,7 @@ function VIEWS.tod.Step()
     if S and S.goodsWanted then return "queued" end
     return "idle"
 end
-VIEWS.tod.btn = MakeButton("扫描存盘", 660, 210, function()
+VIEWS.tod.btn = MakeButton("扫描存盘", 710, 160, function()       -- 2026-12-01：原来从 660 起、宽 210，压在「经营总览」页签上
     if VIEWS.tod.Step() ~= "idle" then return end
     if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then
         print("|cffffd200ForeverQuant|r 先打开拍卖行（点拍卖师），再点「扫描存盘」。")
@@ -916,8 +916,8 @@ VIEWS.tod.btn:SetScript("OnUpdate", function(self)
     local S = ForeverQuantScan
     local text = ({
         idle = "扫描存盘",
-        queued = "排队中，等手头这步做完……",
-        scan = (S and S.state == "depth") and string.format("看挂单明细 %d/%d……", S.di or 0, S.dq and #S.dq or 0) or "正在扫大宗货……",
+        queued = "排队中……",
+        scan = (S and S.state == "depth") and string.format("看明细 %d/%d……", S.di or 0, S.dq and #S.dq or 0) or "正在扫……",
     })[st]
     if text ~= self.shown then
         self.shown = text; self:SetText(text)
@@ -1579,7 +1579,7 @@ end)
 btnAuto:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
 local btnNow = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-btnNow:SetSize(84, 22); btnNow:SetPoint("TOPLEFT", 632, ROW2)
+btnNow:SetSize(84, 22); btnNow:SetPoint("TOPLEFT", 710, ROW2)       -- 2026-12-01：原来在 632，压在「经营总览」页签（622 ~ 702）上
 btnNow:SetText("现在重扫")
 btnNow:SetScript("OnClick", function()
     if LiveRefresh(false) and autoOn then autoNextAt = GetTime() + AUTO_INTERVAL end

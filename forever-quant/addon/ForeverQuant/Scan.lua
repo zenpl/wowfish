@@ -808,8 +808,12 @@ do
     -- G.AUTO 关着：标错价、买断低价段、护盘这三种自动买都不做；你点名囤的（G.Hoard）和你在页面上手动点的照买，手里压着的照挂。
     -- 名单：电脑端 config.toml 的 [wave] mats（导出在 Recommendations 的 wave.mats），没有就用这里的默认；/fq mat 物品ID 在游戏里加减。
     G.AUTO = false
-    G.MATS = { [248822] = true, [13468] = true, [12363] = true, [12360] = true, [14342] = true, [15409] = true, [15407] = true,
-               [20725] = true, [251290] = true, [248819] = true, [12811] = true, [7080] = true }
+    G.MATS = {                                           -- 和 config.toml 的 [wave] mats 一致（2026-12-01 从 12 种加到 40 种）
+               [248822] = true, [13468] = true, [12363] = true, [12360] = true, [14342] = true, [15409] = true, [15407] = true, [20725] = true, [251290] = true, [248819] = true,
+               [12811] = true, [7080] = true, [16203] = true, [14344] = true, [12804] = true, [11178] = true, [12810] = true, [7076] = true, [7082] = true, [7078] = true,
+               [7077] = true, [20520] = true, [248824] = true, [248820] = true, [12361] = true, [12364] = true, [12800] = true, [11382] = true, [11371] = true, [12809] = true,
+               [15416] = true, [12655] = true, [16006] = true, [16206] = true, [273131] = true, [273127] = true, [273125] = true, [273130] = true, [273129] = true, [273128] = true,
+    }
     function G.IsMat(id)
         local c = ForeverQuantDB and ForeverQuantDB.goods
         if c and c.hoard and c.hoard[id] then return true end
