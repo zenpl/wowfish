@@ -386,6 +386,7 @@ local GOODS_MIN_QTY, DEPTH_N, WAVE_KEEP, WAVE_EVERY = 100, 30, 20000, 1800
 function S.StartGoods()
     if S.running or not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return false end
     S.mode = "goods"
+    S.goodsT0 = GetTime()
     S.running, S.state, S.list, S.seen, S.batches = true, "query", {}, {}, 0
     S.pass, S.all, S.suffixItem, S.suffixStats, S.vendor, S.vname, S.minLevel = 2, {}, {}, {}, {}, {}, {}
     return true
@@ -498,6 +499,11 @@ function S.GoodsDone()
         ForeverQuantDB.wave = new
     end
     Say(string.format("大宗货行情已记：%d 种，其中 %d 种看了挂单明细。半小时后再记一次；已经发给电脑端了。", S.wn or 0, S.depthN or 0))
+    if ForeverQuantDB and S.goodsT0 then                   -- 计时：和 Core.lua 的快扫记在同一张表
+        local L = ForeverQuantDB.perf or {}
+        ForeverQuantDB.perf = L
+        L[#L + 1] = string.format("%d|goods|%.1f|%d|%d|0|0|0|0|", time(), GetTime() - S.goodsT0, S.wn or 0, S.depthN or 0)
+    end
     S.depthN = nil
 end
 -- 拍卖行开着、别的扫描没在跑时，每半小时自己记一次

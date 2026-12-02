@@ -3472,6 +3472,17 @@ local function PoolDone()
     Pool.doneAt = GetTime()
     Pool.took = Pool.doneAt - (Pool.startedAt or Pool.doneAt)
     Pool.wantBlue = nil
+    -- 蓝装 / 配方这一遍占着拍卖行的时候绿装快扫、上架都得等：下一遍至少隔这一遍用时的 5 倍，最多占六分之一的时间
+    if (Pool.how == "蓝武" or Pool.how == "配方") and Trade.ctlScanAt then Trade.ctlScanAt = math.max(Trade.ctlScanAt, Pool.doneAt + 5 * Pool.took) end
+    if ForeverQuantDB then                                  -- 计时（2026-12-01 查"效率掉了三分之一"）：每一轮记一行，/fq perf 看汇总，最多留 600 行
+        local L = ForeverQuantDB.perf or {}
+        ForeverQuantDB.perf = L
+        local i = Pool.bqInfo or {}
+        L[#L + 1] = string.format("%d|%s|%.1f|%d|%d|%d|%d|%d|%.1f|%s", time(), Pool.how or "?", Pool.took, Pool.n or 0, Pool.detail or 0, Pool.hits or 0, Pool.timeouts or 0,
+            i.results or 0, i.browse or 0, i.out or "")
+        Pool.bqInfo = nil
+        if #L > 600 then table.remove(L, 1) end
+    end
     if frame:IsShown() then Refresh() end
 end
 function Pool.Finish()                   -- 这一段查完了：绿装那部分完了接着扫蓝武，蓝武也完了才算一轮结束
@@ -3484,14 +3495,19 @@ end
 Pool.frame, Pool.tick = CreateFrame("Frame"), 0
 pcall(Pool.frame.RegisterEvent, Pool.frame, "ITEM_SEARCH_RESULTS_UPDATED")
 pcall(Pool.frame.RegisterEvent, Pool.frame, "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+pcall(Pool.frame.RegisterEvent, Pool.frame, "AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
 Pool.frame:SetScript("OnEvent", function(_, event)
-    if event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" then
+    if event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
+        -- 后面几页是用 ADDED 事件来的（2026-12-02 实测：以前只听 UPDATED，第二页之后没人接着要，等级放到 60 之后结果超过一页，
+        -- 蓝装和配方这两遍每次都卡在五六百条、8 秒超时作废——既没扫到东西，又白占着拍卖行）。
         if Pool.bq and Pool.bq.sent and not ForeverQuantScan.running then          -- 蓝武那一遍的结果
             if C_AuctionHouse.HasFullBrowseResults and not C_AuctionHouse.HasFullBrowseResults() then
-                pcall(C_AuctionHouse.RequestMoreBrowseResults)
+                Pool.bq.more, Pool.bq.since, Pool.bq.pages = true, GetTime(), (Pool.bq.pages or 0) + 1      -- 下一页在 OnUpdate 里等限流放行了再要
                 return
             end
-            local q = Pool.bq.recipe and Pool.RecipeResults(C_AuctionHouse.GetBrowseResults()) or Pool.BlueResults(C_AuctionHouse.GetBrowseResults())
+            local res = C_AuctionHouse.GetBrowseResults()
+            Pool.bqInfo = { results = #(res or {}), browse = GetTime() - (Pool.bq.t0 or Pool.bq.since), out = "ok" .. (Pool.bq.pages or 0) }
+            local q = Pool.bq.recipe and Pool.RecipeResults(res) or Pool.BlueResults(res)
             Pool.bq = nil
             Pool.blueN = Pool.blueSeen or 0                 -- 蓝武单独计数：这一遍浏览看到的蓝武件数（和偏好池里那几十把是两回事）
             Pool.queue, Pool.detail = q, (Pool.detail or 0) + #q
@@ -3541,18 +3557,24 @@ Pool.frame:SetScript("OnUpdate", function(_, elapsed)
         if not b.sent then
             if ForeverQuantScan.running or Trade.state ~= "idle" or #Trade.queue > 0 or Peer.Busy() or Pricing.cur
                 or not ForeverQuantView.Ready() then
-                if GetTime() - b.since > 60 then Pool.bq = nil; PoolDone() end      -- 一直轮不上：这一轮不扫了
+                if GetTime() - b.since > 60 then Pool.bq = nil; Pool.bqInfo = { out = "blocked" }; PoolDone() end      -- 一直轮不上：这一轮不扫了
                 return
             end
             local filters = {}
             if Enum and Enum.AuctionHouseFilter and Enum.AuctionHouseFilter.RareQuality then filters[1] = Enum.AuctionHouseFilter.RareQuality end
             if #filters == 1 and Enum.AuctionHouseFilter.EpicQuality then filters[2] = Enum.AuctionHouseFilter.EpicQuality end     -- 紫武也在蓝武名单里（2026-11-20）
-            b.sent, b.since = true, GetTime()
+            b.sent, b.since, b.t0 = true, GetTime(), GetTime()
             if b.recipe then                                 -- 配方那一遍：9 = 配方，不限品质和等级
                 if not pcall(C_AuctionHouse.SendBrowseQuery, { searchString = "", sorts = {}, filters = {}, itemClassFilters = { { classID = 9 } } }) then b.since = 0 end
             elseif not pcall(C_AuctionHouse.SendBrowseQuery, { searchString = "", sorts = {}, filters = filters,
                                                            itemClassFilters = { { classID = 2 }, { classID = 4 } }, maxLevel = 60 }) then b.since = 0 end   -- 2 武器 4 护甲
-        elseif GetTime() - b.since > 8 then                 -- 没回应：算了，下一轮再来
+        elseif b.more then                                  -- 还有下一页：限流放行了就要
+            if C_AuctionHouse.IsThrottledMessageSystemReady() then
+                b.more, b.since = nil, GetTime()
+                pcall(C_AuctionHouse.RequestMoreBrowseResults)
+            end
+        elseif GetTime() - b.since > 8 or GetTime() - (b.t0 or b.since) > 45 then      -- 8 秒没有新的一页，或者总共拖了 45 秒：算了，下一轮再来
+            Pool.bqInfo = { out = "timeout" .. (b.pages or 0), browse = GetTime() - (b.t0 or b.since), results = #(C_AuctionHouse.GetBrowseResults() or {}) }
             Pool.bq = nil
             PoolDone()
         end
