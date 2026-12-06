@@ -1707,6 +1707,31 @@ do
 end
 ForeverQuantModes.autoBtn, ForeverQuantModes.scanning = btnAuto, function() return autoOn end
 ForeverQuantModes.allBtn = MakeButton("鬼子进村", 0, 90, function() ForeverQuantModes.All() end)       -- 左下角的普通按钮：没全开就全开，全开着就全关
+do    -- 「去取信 / 停下」：和 /fq walk go、/fq walk stop 一样（玩家 2026-12-06 要的按钮）。闲着时点 = 现在就走一趟；正在走时点 = 停下
+    local b = MakeButton("去取信", 0, 70, function()
+        local W = ForeverQuantWalk
+        if W and W.Slash then W.Slash((W.Busy and W.Busy() or W.rec) and "stop" or "go") end
+    end)
+    b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT", 106, 7)
+    ForeverQuantModes.walkBtn, b.tick = b, 0
+    b:SetScript("OnUpdate", function(self, elapsed)
+        self.tick = self.tick + elapsed
+        if self.tick < 0.3 then return end
+        self.tick = 0
+        local W = ForeverQuantWalk
+        local busy = W and ((W.Busy and W.Busy()) or W.rec)
+        local t = busy and "|cffff6060停下|r" or "去取信"
+        if self.shown ~= t then self.shown = t; self:SetText(t) end
+    end)
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("去取信 / 停下", 0.33, 0.8, 1)
+        GameTooltip:AddLine("闲着时点：角色现在就按录好的路线走去信箱取信，再走回拍卖师（同 /fq walk go）。正在走时点：马上停下、松开按键（同 /fq walk stop）。", 1, 1, 1, true)
+        GameTooltip:AddLine("路线没录过要先开着拍卖行 /fq walk rec 录一遍。", 0.7, 0.7, 0.7, true)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
 do
     local b = ForeverQuantModes.allBtn
     b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT", 10, 7)
