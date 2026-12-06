@@ -5104,8 +5104,12 @@ postFrame:SetScript("OnUpdate", function(_, elapsed)
         Trade.AdoptRecipes()
     end
     -- 后台定价：拍卖行开着、背包里有待上架的货，就主动把价查好（不用你点），按钮跟着变
+    -- 先后要和真正上架的那一步（DoPost）一样，都按 Trade.PostOrder：以前这里按清单原顺序查价、请按键，上架却按快货优先挑，
+    -- 货一多两边挑的不是同一件——查好价的那件不挂，要挂的那件没价，按键白按、查好的价放到过期（2026-12-06 待上架 447 件时上架慢到二十多秒一件）
+    local ordered = holdings
+    if AuctionHouseFrame and AuctionHouseFrame:IsShown() and #holdings > 0 then ordered = Trade.PostOrder(holdings) end
     if AuctionHouseFrame and AuctionHouseFrame:IsShown() then
-        for _, h in ipairs(holdings) do
+        for _, h in ipairs(ordered) do
             if Trade.Postable(h) and not PriceFresh(h) and FindInBags(h.item_id, h.suffix_id, h.name) then PriceReady(h) break end
         end
     end
@@ -5151,7 +5155,7 @@ postFrame:SetScript("OnUpdate", function(_, elapsed)
                 if frame:IsShown() then Refresh() end
             end
         end
-        for _, h in ipairs(holdings) do
+        for _, h in ipairs(ordered) do
             if Trade.Postable(h) and (allowAll or h.ctl or h.blue) and FindInBags(h.item_id, h.suffix_id, h.name) then
                 if not PriceReady(h) then return end       -- 先查同款定好价，再请电脑端按键
                 Action.pinging = false
