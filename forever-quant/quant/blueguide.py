@@ -252,7 +252,42 @@ def build(tips, gdb, src=None, picks=None, skip_side="", wts=None):
     return out
 
 
-def demand(tips, gdb, src=None, picks=None, skip_side="", wts=None):
+# 替代品要看价（玩家 2026-12-06："不只需要看有无替代，还要看替代品价格"）。两把武器都有平时价时：
+#   比它强、但平时价是它 1.5 倍以上的：买它的人本来就不会去买那把，不算压着它；
+#   只比它弱一点（不低于它的 95%）、平时价却不到它六成的：便宜的平替，算排在它前面。
+# 没有平时价的（没人挂过）照旧只按面板比。
+PRICE_FAR, PRICE_CHEAP, NEAR = 1.5, 0.6, 0.95
+
+
+def rivals(cand, sc, d, prices):
+    """能交易的对手分三种：(真排在前面的, 强但贵得多不算数的, 便宜的平替)。后两种是 [(物品, 平时价)]。"""
+    p = (prices or {}).get(d["id"])
+    ahead, pricey, cheap = [], [], []
+    for s2, d2 in cand:
+        if d2["bop"] or d2 is d:
+            continue
+        p2 = (prices or {}).get(d2["id"])
+        if s2 > sc:
+            if p and p2 and p2 > p * PRICE_FAR:
+                pricey.append((d2, p2))
+            else:
+                ahead.append(d2)
+        elif p and p2 and s2 >= sc * NEAR and p2 <= p * PRICE_CHEAP:
+            cheap.append((d2, p2))
+    return ahead, pricey, cheap
+
+
+def rival_txt(pricey, cheap, p):
+    g = lambda v: f"{v / 10000:.1f} 金"
+    t = ""
+    if pricey:
+        t += f"；有 {len(pricey)} 件更强但贵得多的不算对手（如{pricey[0][0]['name']} {g(pricey[0][1])}，它 {g(p)}）"
+    if cheap:
+        t += f"；有 {len(cheap)} 件差不多强却便宜得多的平替（如{cheap[0][0]['name']} {g(cheap[0][1])}，它 {g(p)}）"
+    return t
+
+
+def demand(tips, gdb, src=None, picks=None, skip_side="", wts=None, prices=None):
     """能交易的蓝武的需求指数：{物品ID: {need 0-3, who, why}}，和 blue.classify 的输出同一个格式（进货档位靠它定）。
 
     看的是"它刚能用的那个等级上，同一种用法里它排第几，有没有不花钱就能拿到的更好的"
@@ -287,8 +322,10 @@ def demand(tips, gdb, src=None, picks=None, skip_side="", wts=None):
                     continue
                 # 和谁比：这把武器刚能用的那个等级上，玩家手里可能拿着的——需要等级不高于它、也不比它低超过 WINDOW 级的
                 cand = sorted(((s2, d2) for s2, d2 in pool if d["req"] - WINDOW <= d2["req"] <= d["req"]), key=lambda x: -x[0])
-                best = cand[0][0]
-                rank = 1 + sum(1 for s2, d2 in cand if not d2["bop"] and s2 > sc)
+                ahead, pricey, cheap = rivals(cand, sc, d, prices)
+                far = {id(x) for x, _ in pricey}
+                best = max(s2 for s2, d2 in cand if id(d2) not in far)
+                rank = 1 + len(ahead) + len(cheap)
                 better = [b for bs, b in cand if b["bop"] and bs > sc * 1.02]
                 ratio = sc / best
                 star = 3 if rank == 1 and not better else (2 if (rank <= 2 and ratio >= 0.95) or rank == 1 else (1 if rank <= 3 and ratio >= 0.90 else 0))
@@ -300,6 +337,7 @@ def demand(tips, gdb, src=None, picks=None, skip_side="", wts=None):
                 if star:
                     txt = f"{role}：{d['req']} 级时能买到的里排第 {rank}，是这时最好那把的 {ratio * 100:.0f}%"
                     txt += (f"；有 {len(better)} 把不能交易的更强（如{better[0]['name']}" + (f"，{src[better[0]['id']]}" if src.get(better[0]["id"]) else "") + "）") if better else "；副本 / 任务里没有比它强的"
+                    txt += rival_txt(pricey, cheap, (prices or {}).get(d["id"]))
                     notes.setdefault(d["id"], []).append((star, cls, role, txt + (f"；{pick}" if pick else "")))
     out = {}
     byid = {d["id"]: d for d in ws}

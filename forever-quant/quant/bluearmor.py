@@ -144,7 +144,7 @@ def armors(tips, gdb):
     return out
 
 
-def demand(tips, gdb, src=None, skip_side="", wts=None):
+def demand(tips, gdb, src=None, skip_side="", wts=None, prices=None):
     """能交易的蓝色防具的需求指数：{物品ID: {need 0-3, who, why, wide}}，格式和 blueguide.demand 一样（进货档位靠它定）。
 
     位置分和蓝武同一套：
@@ -175,8 +175,10 @@ def demand(tips, gdb, src=None, skip_side="", wts=None):
                 if d["bop"]:
                     continue
                 cand = sorted(((s2, d2) for s2, d2 in pool if d["req"] - WINDOW <= d2["req"] <= d["req"]), key=lambda x: -x[0])
-                best = cand[0][0]
-                rank = 1 + sum(1 for s2, d2 in cand if not d2["bop"] and s2 > sc)
+                ahead, pricey, cheap = blueguide.rivals(cand, sc, d, prices)      # 替代品要看价，规矩和蓝武同一套
+                far = {id(x) for x, _ in pricey}
+                best = max(s2 for s2, d2 in cand if id(d2) not in far)
+                rank = 1 + len(ahead) + len(cheap)
                 better = [b for bs, b in cand if b["bop"] and bs > sc * 1.02]
                 ratio = sc / best
                 # 和蓝武不同的一处：防具每个部位能买到的少，"能买到的里第一"可能只有副本那件的一两成——所以第一名也要够到八成才给两星
@@ -184,6 +186,7 @@ def demand(tips, gdb, src=None, skip_side="", wts=None):
                 if star:
                     txt = f"{SPEC_CN.get(spec, spec)}：{d['req']} 级时这个部位能买到的里排第 {rank}，是这时最好那件的 {ratio * 100:.0f}%"
                     txt += (f"；有 {len(better)} 件不能交易的更强（如{better[0]['name']}" + (f"，{src[better[0]['id']]}" if src.get(better[0]["id"]) else "") + "）") if better else "；副本 / 任务里没有比它强的"
+                    txt += blueguide.rival_txt(pricey, cheap, (prices or {}).get(d["id"]))
                     notes.setdefault(d["id"], []).append((star, cls, spec, txt))
     out = {}
     byid = {d["id"]: d for d in ws}

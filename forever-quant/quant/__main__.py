@@ -420,11 +420,12 @@ def _blue(cfg, db, snap):
             # 需求指数：按职业的用法给每把蓝武打分（面板来自游戏里读到的提示文字；还没读到就没有）
             sv = gear.find_saved_variables(cfg)
             tips = bluemod.read_tips(sv) if sv else {}
-            b["guide"], b["need"] = _blue_guide(cfg, tips, gdb)
+            prices = {it["item_id"]: it["typ"] for it in b["items"] if (it.get("typ") or 0) > 0}      # 平时价：比替代品时要看价
+            b["guide"], b["need"] = _blue_guide(cfg, tips, gdb, prices)
             mid = str((cfg.get("market") or {}).get("id", ""))
             other = "（联盟）" if ".horde." in mid else ("（部落）" if ".alliance." in mid else "")
             b["need"] = dict(b["need"] or {})
-            b["need"].update(bluearmor.demand(tips, gdb, blueguide.sources(cfg)[0], skip_side=other, wts=blueguide.weights(cfg)))
+            b["need"].update(bluearmor.demand(tips, gdb, blueguide.sources(cfg)[0], skip_side=other, wts=blueguide.weights(cfg), prices=prices))
             if not b["need"]:                              # 2026-11-18 那次导出就是这样：没有需求指数，所有蓝武都掉了一两档，买入线全压低了
                 print("注意：蓝武的需求指数没算出来（面板提示文字或天赋权重没读到），这次所有蓝武的档位都会偏低。")
         return b
@@ -433,14 +434,14 @@ def _blue(cfg, db, snap):
         return None
 
 
-def _blue_guide(cfg, tips, gdb):
+def _blue_guide(cfg, tips, gdb, prices=None):
     """蓝武按职业 / 等级段 / 用法整理，能交易的和不能交易的放一起排（quant/blueguide.py）。"""
     src, picks = blueguide.sources(cfg)
     mid = str((cfg.get("market") or {}).get("id", ""))               # forever.normal.horde.us
     other = "（联盟）" if ".horde." in mid else ("（部落）" if ".alliance." in mid else "")
     wts = blueguide.weights(cfg)
     # 需求指数：有按天赋的权重就按"它刚能用的那一级上排第几、副本里有没有更强的、几个职业想要"算；没有就用老的按秒伤比的算法
-    need = blueguide.demand(tips, gdb, src, picks, skip_side=other, wts=wts) if wts else bluemod.classify(tips, gdb)
+    need = blueguide.demand(tips, gdb, src, picks, skip_side=other, wts=wts, prices=prices) if wts else bluemod.classify(tips, gdb)
     return blueguide.build(tips, gdb, src, picks, skip_side=other, wts=wts), need
 
 
