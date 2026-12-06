@@ -75,6 +75,12 @@ local function Verdict(op, raw)
     -- （你亲手点「要」的那一下照买；控价的货有自己的件数上限，不走这条）
     local T = ForeverQuantTrade
     if op.bid then return ((op.max_unit_price or 0) <= op.bid) and "buy" or "look" end      -- 你定了收购价的配方：到价就买（张数在做候选时已经卡过）
+    if op.corner then                                      -- 买断重挂（条件在做候选时查过，见 Pool.CORNER）：不看「囤够了」「待卖出」，只看标注、单件上限和蓝装总预算
+        local P = ForeverQuantPool
+        if op.marked == "no" or not P then return "skip" end
+        local B, price = P.Budget(), op.max_unit_price or 0
+        return (price <= B.unitHigh and P.BlueSpent().all + price <= B.total) and "buy" or "look"
+    end
     if T and T.Overstocked and not op.ctlBuy and not op.guard and op.marked ~= "no" and T.Overstocked(op.name) then return "full" end
     -- 保护性收货（规则见 Trade.GUARD，条件在做成候选时已经查过）：除非你标了「不要」或这种货流拍太多，就买
     if op.guard and op.marked ~= "no" then return (T and T.Flop and T.Flop(op.name)) and "flop" or "buy" end
@@ -3376,6 +3382,39 @@ function Pool.FavResults(results)
     return q
 end
 -- 查到了某件池内装备现在的挂单（已按价格从低到高排好）：够便宜就做成一条候选
+-- 买断重挂（玩家 2026-12-06 定的新动作，起因是高尚斗篷）：一件蓝 / 紫装现在挂得比一周的参照价低很多，而整个拍卖行在售的没几件、
+-- 日销又大、全买下来花不了多少——那就把低价的那几件全买断，按参照价重挂。和普通的蓝装捡漏不一样：捡漏要求"比别的挂单便宜得多"，
+-- 所有人都挂得低的时候它一件不买；买断正是做这种时候。一轮扫货买最便宜的一件，下一轮接着买，直到低价的买完。
+-- 条件（都满足才买，/fq corner 看、/fq corner off 关）：
+--   · 低价单 = 挂价不超过参照价的 frac（七成）；买下来按重挂价卖、扣掉抽成，每一件都要净赚两成以上
+--   · 全拍卖行别人挂的这件货不超过 maxListed 件（在售少）；行情站的日销不低于 minSpd（卖得动）
+--   · 低价单 + 我们手里已有的，不超过 min(maxHold, 日销的一半)（半天卖得完）；合计本钱不超过蓝装预算的 capFrac（总价可控）
+--   · 重挂价 = 参照价，上面还有别人的单子就比最便宜的那件低一点；重挂价要不低于参照价的 keep（上面那些也挂得低，说明行情就是低了，不做）
+-- 参照价是电脑端按行情站一周的价给的（不是此刻的挂价）；配方、控价的货不走这条。归「蓝装买入」开关管，占蓝装预算的总额。
+Pool.CORNER = { frac = 0.70, maxListed = 8, minSpd = 5, maxHold = 6, capFrac = 0.20, keep = 0.85, net = 0.20 }
+function Pool.CornerOn() return not (ForeverQuantDB and ForeverQuantDB.cornerOff) end
+function Pool.Corner(kn, spd, prices)                      -- 返回 计划 { target, n, cost, have }；或者 nil 加一句为什么不做
+    local C = Pool.CORNER
+    local ref = kn.ref0 or kn.target or 0
+    if not Pool.CornerOn() or kn.recipe or kn.ctl or kn.bid or ref <= 0 then return nil, "不适用" end
+    if (spd or 0) < C.minSpd then return nil, "日销不够" end
+    if #prices > C.maxListed then return nil, "在售太多" end
+    local n, cost, rest = 0, 0, nil
+    for _, p in ipairs(prices) do
+        if p <= ref * C.frac then n, cost = n + 1, cost + p else rest = rest or p end
+    end
+    if n == 0 then return nil, "没有低价单" end
+    local target = ref
+    if rest then target = math.min(ref, Undercut(rest)) end
+    if target < ref * C.keep then return nil, "上面的挂单也不高" end
+    for i = 1, n do
+        if math.floor(target * (1 - AH_CUT)) - prices[i] < prices[i] * C.net then return nil, "有的低价单赚不到两成" end
+    end
+    local have = (Trade.Stock()[kn.name] or {}).have or 0
+    if have + n > math.min(C.maxHold, math.max(2, math.floor(spd / 2))) then return nil, "低价单太多，半天卖不完" end
+    if cost + have * prices[1] > math.floor(Pool.Budget().total * C.capFrac) then return nil, "合计本钱超过上限" end
+    return { target = target, n = n, cost = cost, have = have }
+end
 function Pool.Judge(e, prices)
     local kn, low = e.kn, prices[1]
     if not low then return nil end
@@ -3388,6 +3427,26 @@ function Pool.Judge(e, prices)
         kn.target, kn.line, kn.wall, kn.others = wall, math.floor(wall * (Pool.BUDGET.frac[kn.careful and "C" or kn.tier or "C"] or BLUE_FRAC)), wall, n
         if kn.ctl then kn.target, kn.line = kn.ctl.ask, kn.ctl.bid end      -- 控价的货不看别人挂多少：低于收货线就提醒
         if kn.bid then kn.line = kn.bid end                                 -- 你定了收购价的配方：线就是你定的价，不看别人挂多少
+    end
+    if kn.blue then
+        local cp = Pool.Corner(kn, e.spd, prices)
+        if cp then
+            local key = kn.id .. ":0:" .. low .. ":k" .. cp.n                  -- 同价的低价单不止一件：每买掉一件，键就换一个
+            for _, op in ipairs(gearAll) do if op.key == key then return nil end end
+            local op = { item_id = kn.id, suffix_id = 0, name = kn.name, strategy = "BLUE", ikey = e.ikey, key = key, corner = cp, peer = "weak",
+                stars = 3, verified = true, isNew = true, tier = kn.tier or "C", epic = kn.epic, careful = kn.careful,
+                max_unit_price = low, target_unit_price = cp.target, max_quantity = 1, expected_profit = math.floor(cp.target * (1 - AH_CUT)) - low, score = 0,
+                reason = string.format("|cffff8000买断重挂|r 在售只有 %d 件、日销 %.0f；低价单 %d 件共 %s（这件 %s），买断后按 %s 重挂", #prices, e.spd or 0, cp.n, SilverText(cp.cost), SilverText(low), SilverText(cp.target)),
+                note = "买断重挂：这件货现在挂得比一周的参照价低很多，在售少、日销大，把低价的全买下来按参照价重挂。一轮买一件，下一轮接着买。/fq corner off 关掉。" }
+            Pool.blueOps = Pool.blueOps or {}
+            Pool.blueOps[kn.id] = op
+            if Pool.cornerSaid ~= key then
+                Pool.cornerSaid = key
+                print(string.format("|cff55ccffFQ|r |cffff8000买断重挂|r %s：在售 %d 件，其中 %d 件挂在 %s 以下（共 %s），买断后按 %s 重挂。%s", kn.name, #prices, cp.n,
+                    SilverText(math.floor((kn.ref0 or 0) * Pool.CORNER.frac)), SilverText(cp.cost), SilverText(cp.target), Trade.blue.buy and "" or "「蓝装买入」没开，只提醒。"))
+            end
+            return op
+        end
     end
     local profit = math.floor(kn.target * (1 - AH_CUT)) - low
     -- 我们正挂着这种货、对方压到了收货线以下：一律按保护性收货走，哪怕它便宜到本来也算"够便宜"。
@@ -3499,7 +3558,10 @@ function Pool.BlueResults(results)
         end
     end
     for id, e in pairs(ents) do
-        if e.low and e.low <= e.kn.line then               -- 比行情站的买入线便宜：细查它现在的全部挂单再定
+        local lv = livePx[id]
+        local maybe = Pool.CornerOn() and e.low and (e.spd or 0) >= Pool.CORNER.minSpd and lv and lv.qty <= Pool.CORNER.maxListed + 4
+            and e.low <= (e.kn.target or 0) * Pool.CORNER.frac          -- 可能够得上「买断重挂」：也细查
+        if e.low and (e.low <= e.kn.line or maybe) then    -- 比行情站的买入线便宜：细查它现在的全部挂单再定
             Pool.keys[id .. ":0"] = e.key
             e.ilvl = e.key.itemLevel or e.ilvl
             q[#q + 1] = e
@@ -6358,6 +6420,12 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         else
             print("|cff55ccffFQ|r 用法：/fq keep 物品号")
         end
+    elseif cmd == "corner" then                             -- 买断重挂：/fq corner 看规则和开关；/fq corner on | off
+        local sub = string.match(string.lower(msg or ""), "^%a+%s+(%a+)")
+        if sub == "on" or sub == "off" then ForeverQuantDB.cornerOff = (sub == "off") or nil end
+        local C, P = ForeverQuantPool.CORNER, ForeverQuantPool
+        print(string.format("|cff55ccffFQ|r |cffff8000买断重挂|r：%s。蓝 / 紫装挂价不超过参照价的 %d%%、全行在售不超过 %d 件、日销 %d 以上、低价单加手里的不超过 %d 件（且不超过日销的一半）、合计本钱不超过 %s 时，把低价的全买下按参照价重挂。归「蓝装买入」开关管。/fq corner on | off",
+            P.CornerOn() and "|cff40ff40开|r" or "|cffff6060关|r", C.frac * 100, C.maxListed, C.minSpd, C.maxHold, SilverText(math.floor(P.Budget().total * C.capFrac))))
     elseif cmd == "char" then
         ForeverQuantChar.Command(string.match(string.lower(msg or ""), "^%a+%s+(%a+)%s*(%d*)"))
     elseif cmd == "drop" then                               -- /fq drop 16252：待上架里这种货其实已经不在手上了（卖掉了没销号）——只把不在背包里的拿掉，不记账

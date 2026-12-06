@@ -783,6 +783,31 @@ Pl.bq, Pl.wantBlue = None, None
 check("接在快扫后面扫蓝武；已经在扫就不重复开", Pl.StartBlue(False) and Pl.bq is not None and not Pl.StartBlue(False) and Pl.Busy())
 Pl.bq = None
 e = ents[900]; e.ikey = L.table()
+# 买断重挂（Pool.CORNER）：参照价 8 金。在售少、日销大、低价单全买下来花不了多少 → 买断，按参照价（或比上面最便宜的低一点）重挂
+e.spd = 12
+L.execute("ForeverQuantDB.cornerOff = nil; ForeverQuantPool.Budget().total = 5000000; ForeverQuantPool.Budget().unitHigh = 1500000")
+oc = Pl.Judge(e, L.table_from([50000, 52000, 80000]))
+check("买断重挂：三件在售、两件挂在参照价七成以下、日销 12 → 建议买，重挂价比上面那件低一点",
+      oc is not None and oc.corner is not None and oc.corner.n == 2 and oc.corner.cost == 102000 and g.ForeverQuantVerdict(oc) == "buy" and 70000 <= oc.target_unit_price < 80000)
+oc1 = Pl.Judge(e, L.table_from([40000]))
+check("买断重挂：只有一件在卖、比参照价低一半 → 买下按参照价重挂", oc1 is not None and oc1.corner is not None and oc1.target_unit_price == 80000 and g.ForeverQuantVerdict(oc1) == "buy")
+def nocorner(*a):
+    r = Pl.Corner(*a)
+    return (r[0] if isinstance(r, tuple) else r) is None
+check("买断重挂：在售太多（超过 8 件）不做", nocorner(e.kn, 12, L.table_from([50000] * 3 + [80000] * 6)))
+check("买断重挂：日销不够不做", nocorner(e.kn, 3, L.table_from([50000, 80000])))
+check("买断重挂：低价单比半天的销量还多不做", nocorner(e.kn, 6, L.table_from([50000, 50000, 50000, 50000, 80000])))
+check("买断重挂：上面的挂单也只比低价单高一点（行情就是低了）不做", nocorner(e.kn, 12, L.table_from([50000, 58000, 60000])))
+check("买断重挂：差一点不到七成的不算低价单", nocorner(e.kn, 12, L.table_from([57000, 80000])))
+L.execute("ForeverQuantPool.Budget().total = 400000")
+check("买断重挂：合计本钱超过蓝装预算的两成不做", nocorner(e.kn, 12, L.table_from([50000, 52000, 80000])))
+L.execute("ForeverQuantPool.Budget().total = 5000000")
+e.kn.recipe = True
+check("买断重挂：配方不走这条", nocorner(e.kn, 12, L.table_from([40000, 80000])))
+e.kn.recipe = None
+L.execute("ForeverQuantDB.cornerOff = true")
+check("买断重挂：/fq corner off 之后不做", nocorner(e.kn, 12, L.table_from([40000, 80000])))
+e = L.eval("ForeverQuantPool.BlueEntries()")[900]; e.ikey = L.table()
 check("蓝武价没到买入线（六成）：不提醒", Pl.Judge(e, L.table_from([50000, 80000])) is None)
 check("二十把都挂得差不多低：那是行情不是漏，哪怕比历史价低一大截也不提醒", Pl.Judge(e, L.table_from([12800] + [13000 + i * 100 for i in range(19)])) is None)
 o = Pl.Judge(e, L.table_from([40000, 41000, 75000, 80000, 82000]))
