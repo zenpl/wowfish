@@ -3937,22 +3937,42 @@ local function DoBuy()
 end
 
 -- 上架按钮：在背包里找一件持仓，按当时的目标价挂出去
-local function FindInBags(itemId, suffixId, name)
+-- 背包这一帧只翻一遍，按物品编号记下来：待上架有几百件时，每件都把背包从头翻一遍会把游戏拖卡（2026-12-06 并了旧号的货到 447 件，立刻卡了）
+local FindInBags
+do
+local bagSnap = { at = -1, by = {} }
+local function BagSnapshot()
+    local now = GetTime()
+    if bagSnap.at == now then return bagSnap.by end
     local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
     local getSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+    local by = {}
     for bag = 0, 4 do
         for slot = 1, (getSlots(bag) or 0) do
             local link = getLink(bag, slot)
             if link then
                 local id, suffix = string.match(link, "item:(%d+):[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d*)")
-                if tonumber(id) == itemId then
-                    -- 背包链接里的后缀编号和拍卖行给的不一定是同一套，所以名字对得上也算（名字里带后缀，足够区分）
-                    if (tonumber(suffix) or 0) == (suffixId or 0) or (name and string.match(link, "%[(.-)%]") == name) then return bag, slot end
-                    if ForeverQuantDB then ForeverQuantDB.debugLink = string.gsub(link, "|", "!") end      -- 排查用：没对上的那条链接
+                id = tonumber(id)
+                if id then
+                    local l = by[id]
+                    if not l then l = {}; by[id] = l end
+                    l[#l + 1] = { bag = bag, slot = slot, suffix = tonumber(suffix) or 0, name = string.match(link, "%[(.-)%]"), link = link }
                 end
             end
         end
     end
+    bagSnap.at, bagSnap.by = now, by
+    return by
+end
+function FindInBags(itemId, suffixId, name)
+    local l = BagSnapshot()[itemId]
+    if not l then return end
+    for _, e in ipairs(l) do
+        -- 背包链接里的后缀编号和拍卖行给的不一定是同一套，所以名字对得上也算（名字里带后缀，足够区分）
+        if e.suffix == (suffixId or 0) or (name and e.name == name) then return e.bag, e.slot end
+        if ForeverQuantDB then ForeverQuantDB.debugLink = string.gsub(e.link, "|", "!") end      -- 排查用：没对上的那条链接
+    end
+end
 end
 
 -- 认领：你自己手动买的货不在持仓里。把背包里"和绿装捡漏名单对得上"的装备收进持仓，按名单上的目标价上架。
