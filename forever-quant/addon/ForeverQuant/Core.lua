@@ -2516,12 +2516,102 @@ function ForeverQuant_OnAddonCompartmentClick(_, button)
     if button == "RightButton" then Toggle("recipe") else Toggle() end
 end
 
+-- 一个战网账号下的几个角色共用一份存盘。行情、规则、成交记录是共用的；但"手里有什么"是各人各的（玩家 2026-12-06：换了个号跑，
+-- 待上架里全是另一个号的货）。所以下面这几项按角色分开存：登录时把上一个角色的收进 ForeverQuantDB.chars，把自己的换出来，
+-- 别处的代码照旧读 ForeverQuantDB.holdings 这些，不用知道有这回事。
+--   holdings 待上架 · goods 大宗货（压着的、挂着的、囤货单）· blueOpen 蓝装挂单 · guard / under 当天护盘、压价的额度 · mailSeen 看过的信
+ForeverQuantChar = { KEYS = { "holdings", "goods", "blueOpen", "guard", "under", "mailSeen" } }
+function ForeverQuantChar.Me() return UnitGUID("player") or ((UnitName("player") or "?") .. "-" .. (GetRealmName() or "?")) end      -- 这个服的名字是两段的，UnitName 只给前一段，认不准人：用角色编号
+function ForeverQuantChar.Name(key) return (ForeverQuantDB.charNames or {})[key] or key end
+function ForeverQuantChar.Fresh(old)                       -- 新角色的一套：货是空的，大宗的设置（开关、上限、名单）沿用
+    local g = old and old.goods
+    return { holdings = {}, blueOpen = {}, mailSeen = {},
+             goods = g and { on = g.on, v2 = g.v2, budget = g.budget, perBuy = g.perBuy, mats = g.mats, lots = {}, posted = {}, hoard = {} } or nil }
+end
+function ForeverQuantChar.Swap(to, fresh)                  -- 把现在这一套记到 charNow 名下，换上 to 的
+    local DB, C = ForeverQuantDB, ForeverQuantChar
+    DB.chars = DB.chars or {}
+    local cur = {}
+    for _, k in ipairs(C.KEYS) do cur[k] = DB[k] end
+    if DB.charNow then DB.chars[DB.charNow] = cur end
+    local nxt = (not fresh and DB.chars[to]) or C.Fresh(cur)
+    for _, k in ipairs(C.KEYS) do DB[k] = nxt[k] end
+    DB.chars[to], DB.charNow = nil, to                     -- 正在用的那一套就放在外面，不留两份
+end
+ForeverQuantChar.LEGACY = "?"                              -- 没认领的旧数据（分开存之前攒下的那一套）
+function ForeverQuantChar.Login()
+    local DB, C = ForeverQuantDB, ForeverQuantChar
+    local me = C.Me()
+    DB.charNames = DB.charNames or {}
+    DB.charNames[me] = UnitName("player") or "?"
+    if DB.charNow and not string.find(DB.charNow, "^Player%-") and DB.charNow ~= C.LEGACY then DB.charNow = nil end      -- 早先按名字记的，不作数
+    if not DB.charNow then DB.charNow = me return end      -- 第一次：现有的这一套先算在当前角色名下（不是他的就打 /fq char new）
+    if DB.charNow ~= me then
+        local had = DB.chars and DB.chars[me] ~= nil
+        C.Swap(me)
+        print(string.format("|cff55ccffFQ|r 换角色了：待上架、压货、囤货单换成这个角色自己的（%s）。行情和成交记录还是共用的。", had and "接着上次的" or "新角色，从空的开始"))
+    end
+    local old = DB.chars and DB.chars[C.LEGACY]
+    if old then print(string.format("|cff55ccffFQ|r 有一套没认领的旧数据（待上架 %d 件、压货、囤货单）。是这个角色的就打 |cffffd200/fq char take|r。", #(old.holdings or {}))) end
+end
+-- /fq char：看现在是谁、存着谁的
+-- /fq char new ：现在这一套其实不是这个角色的——存成"没认领的旧数据"，这个角色从空的开始（背包里找得到的那几件留给他）
+-- /fq char take：那套没认领的旧数据是这个角色的——换上（这个角色现有的待上架并进去）
+function ForeverQuantChar.Command(sub, hours)
+    local DB, C = ForeverQuantDB, ForeverQuantChar
+    local me = C.Me()
+    DB.chars = DB.chars or {}
+    if sub == "new" then
+        if DB.chars[C.LEGACY] then print("|cff55ccffFQ|r 已经存着一套没认领的旧数据了，不能再存一套（会盖掉）。先到原主那边 /fq char take。") return end
+        DB.charNow = C.LEGACY
+        C.Swap(me, true)
+        local theirs, moved = DB.chars[C.LEGACY].holdings or {}, 0
+        for i = #theirs, 1, -1 do
+            if ForeverQuantTradeInBags and ForeverQuantTradeInBags(theirs[i]) then
+                table.insert(DB.holdings, 1, table.remove(theirs, i))
+                moved = moved + 1
+            end
+        end
+        print(string.format("|cff55ccffFQ|r 原来那一套（待上架 %d 件、压货、囤货单）存起来了，等原主上线打 /fq char take 认领。这个角色从空的开始，背包里找得到的 %d 件留在这边。", #theirs, moved))
+        return
+    elseif sub == "mine" then                               -- /fq char mine 小时数：旧数据里最近这几小时买的其实是这个角色买的（分开之前他已经跑了一阵），挪回来
+        local old, cut, moved = DB.chars[C.LEGACY], time() - (tonumber(hours) or 0) * 3600, 0
+        if not old or not tonumber(hours) then print("|cff55ccffFQ|r 用法：/fq char mine 小时数（要先有没认领的旧数据）。") return end
+        local theirs = old.holdings or {}
+        DB.holdings = DB.holdings or {}
+        for i = #theirs, 1, -1 do
+            if (theirs[i].t or 0) >= cut then table.insert(DB.holdings, 1, table.remove(theirs, i)); moved = moved + 1 end
+        end
+        print(string.format("|cff55ccffFQ|r 旧数据里最近 %s 小时买的 %d 件挪到这个角色名下了；旧数据还剩 %d 件。", hours, moved, #theirs))
+        return
+    elseif sub == "take" then
+        local old = DB.chars[C.LEGACY]
+        if not old then print("|cff55ccffFQ|r 没有没认领的旧数据。") return end
+        local mine = DB.holdings or {}
+        for _, k in ipairs(C.KEYS) do DB[k] = old[k] end
+        DB.holdings = DB.holdings or {}
+        for _, h in ipairs(mine) do DB.holdings[#DB.holdings + 1] = h end
+        DB.chars[C.LEGACY] = nil
+        print(string.format("|cff55ccffFQ|r 旧数据认领了：待上架 %d 件（其中 %d 件是这个角色刚才自己攒的）。", #DB.holdings, #mine))
+        return
+    end
+    local n = 0
+    for key, c in pairs(DB.chars) do
+        n = n + 1
+        local hn = 0
+        for _ in pairs((c.goods and c.goods.hoard) or {}) do hn = hn + 1 end
+        print(string.format("|cff55ccffFQ|r   存着 %s 的：待上架 %d 件，压着的大宗 %d 批，囤货单 %d 张", key == C.LEGACY and "没认领的旧数据" or C.Name(key), #(c.holdings or {}), #((c.goods and c.goods.lots) or {}), hn))
+    end
+    print(string.format("|cff55ccffFQ|r 现在是 %s：待上架 %d 件。另外存着 %d 套。/fq char new = 现在这一套不是这个角色的；/fq char take = 认领旧数据。", C.Name(DB.charNow or "?"), #(DB.holdings or {}), n))
+end
+
 local ev = CreateFrame("Frame")
 ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 ev:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then
         ForeverQuantDB = ForeverQuantDB or {}
+        ForeverQuantChar.Login()
         ForeverQuantDB.waveShow, ForeverQuantDB.waveSentAt, ForeverQuantDB.waveDoneAt = nil, nil, nil      -- 以前"点我存盘"那几步留下的标记，不用了
         ForeverQuantDB.log = ForeverQuantDB.log or {}
         for k, v in pairs(ForeverQuantDB.known or {}) do          -- 名单上出现过的货：普通的记 3 天
@@ -4766,6 +4856,7 @@ function Trade.PostDur(h)
 end
 -- 这件待上架的货在不在背包里（不在 = 还在信箱，要去取）。取信那边用它判断有没有货要取
 function Trade.InBags(h) return h and h.item_id and FindInBags(h.item_id, h.suffix_id, h.name) ~= nil or false end
+ForeverQuantTradeInBags = Trade.InBags
 -- 流拍一次算几次：流拍惩罚、降价这些规矩都是按"挂满 8 小时没卖掉 = 1 次"定的，挂 2 小时流拍只算 1/4 次
 function Trade.ExpUnit(durHours) return math.min(1, (durHours or 8) / 8) end
 local function DoPost(quiet)
@@ -6242,6 +6333,8 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         else
             print("|cff55ccffFQ|r 用法：/fq keep 物品号")
         end
+    elseif cmd == "char" then
+        ForeverQuantChar.Command(string.match(string.lower(msg or ""), "^%a+%s+(%a+)%s*(%d*)"))
     elseif cmd == "drop" then                               -- /fq drop 16252：待上架里这种货其实已经不在手上了（卖掉了没销号）——只把不在背包里的拿掉，不记账
         local id = tonumber(string.match(msg or "", "%d+") or "")
         local hs, n, name = ForeverQuantDB.holdings or {}, 0, nil
