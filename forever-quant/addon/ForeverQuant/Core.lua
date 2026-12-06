@@ -2616,14 +2616,38 @@ function ForeverQuantChar.Command(sub, hours)
         print(string.format("|cff55ccffFQ|r 旧数据里最近 %s 小时买的 %d 件挪到这个角色名下了；旧数据还剩 %d 件。", hours, moved, #theirs))
         return
     elseif sub == "take" then
-        local old = DB.chars[C.LEGACY]
+        -- /fq char take：认领没认领的旧数据。/fq char take 名字：把另一个角色名下的也并过来（玩家 2026-12-06：旧号把挂单全撤了，连背包里的一起寄给新号）
+        -- 并进来，不是盖掉：这个角色自己攒的待上架、压货、囤货单都留着
+        local from, who = C.LEGACY, "旧数据"
+        if hours and hours ~= "" then
+            from = nil
+            for key, nm in pairs(DB.charNames or {}) do
+                if key ~= me and DB.chars[key] and string.lower(nm) == string.lower(hours) then from, who = key, nm .. " 的" end
+            end
+            if not from then print("|cff55ccffFQ|r 没有存着叫 " .. hours .. " 的角色的数据。/fq char 看存着谁的。") return end
+        end
+        local old = DB.chars[from]
         if not old then print("|cff55ccffFQ|r 没有没认领的旧数据。") return end
-        local mine = DB.holdings or {}
-        for _, k in ipairs(C.KEYS) do DB[k] = old[k] end
         DB.holdings = DB.holdings or {}
-        for _, h in ipairs(mine) do DB.holdings[#DB.holdings + 1] = h end
-        DB.chars[C.LEGACY] = nil
-        print(string.format("|cff55ccffFQ|r 旧数据认领了：待上架 %d 件（其中 %d 件是这个角色刚才自己攒的）。", #DB.holdings, #mine))
+        local nh, nl = #(old.holdings or {}), 0
+        for _, h in ipairs(old.holdings or {}) do DB.holdings[#DB.holdings + 1] = h end
+        local og, g = old.goods, DB.goods
+        if og and not g then DB.goods = og
+        elseif og then
+            g.lots, g.hoard = g.lots or {}, g.hoard or {}
+            for _, lot in ipairs(og.lots or {}) do g.lots[#g.lots + 1] = lot; nl = nl + 1 end
+            for id, h in pairs(og.hoard or {}) do
+                local cur = g.hoard[id]
+                if cur then cur.got, cur.cost = (cur.got or 0) + (h.got or 0), (cur.cost or 0) + (h.cost or 0)      -- 两边都囤这样东西：线和数量听现在的，已买的合起来
+                else g.hoard[id] = h end
+            end
+        end
+        if from == C.LEGACY then DB.chars[from] = nil            -- 旧号还挂在拍卖行上的单子不跟过来：那些卖掉的钱是寄给旧号的
+        else
+            old.holdings = {}                                    -- 有主的那一套：货拿走，他自己的设置和还挂着的单子留着
+            if og and og ~= DB.goods then og.lots, og.hoard = {}, {} end
+        end
+        print(string.format("|cff55ccffFQ|r %s并过来了：待上架 %d 件、压着的大宗 %d 批；这个角色现在待上架 %d 件。", who, nh, nl, #DB.holdings))
         return
     end
     local n = 0
@@ -6376,7 +6400,7 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
     elseif cmd == "flop" then                               -- 流拍惩罚：现在哪些货被罚着
         ForeverQuantTrade.FlopReport()
     elseif cmd == "goods" then                              -- 大宗捡漏：看状态 / 改上限（见 Scan.lua 的 GOODS 段）
-        local sub, n = string.match(string.lower(msg or ""), "^%a+%s+(%a+)%s*(%d*)")
+        local sub, n = string.match(string.lower(msg or ""), "^%a+%s+(%a+)%s*(%w*)")
         ForeverQuantGoods.Command(sub, tonumber(n))
     elseif cmd == "bid" then                                -- 配方收购价：/fq bid 13493 60 = 这张配方 60 金以下就买 1 张；/fq bid 13493 60 2 收两张；/fq bid 13493 0 取消；/fq bid 看名单
         local id, gold, n = string.match(msg or "", "^%a+%s+(%d+)%s*([%d%.]*)%s*(%d*)")
@@ -6427,7 +6451,7 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         print(string.format("|cff55ccffFQ|r |cffff8000买断重挂|r：%s。蓝 / 紫装挂价不超过参照价的 %d%%、全行在售不超过 %d 件、日销 %d 以上、低价单加手里的不超过 %d 件（且不超过日销的一半）、合计本钱不超过 %s 时，把低价的全买下按参照价重挂。归「蓝装买入」开关管。/fq corner on | off",
             P.CornerOn() and "|cff40ff40开|r" or "|cffff6060关|r", C.frac * 100, C.maxListed, C.minSpd, C.maxHold, SilverText(math.floor(P.Budget().total * C.capFrac))))
     elseif cmd == "char" then
-        ForeverQuantChar.Command(string.match(string.lower(msg or ""), "^%a+%s+(%a+)%s*(%d*)"))
+        ForeverQuantChar.Command(string.match(string.lower(msg or ""), "^%a+%s+(%a+)%s*(%w*)"))
     elseif cmd == "drop" then                               -- /fq drop 16252：待上架里这种货其实已经不在手上了（卖掉了没销号）——只把不在背包里的拿掉，不记账
         local id = tonumber(string.match(msg or "", "%d+") or "")
         local hs, n, name = ForeverQuantDB.holdings or {}, 0, nil
