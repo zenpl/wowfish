@@ -1614,6 +1614,7 @@ autoFrame:SetScript("OnUpdate", function(_, elapsed)
                 or (ForeverQuantPeer and ForeverQuantPeer.Busy())                               -- 正在查同款
                 or (ForeverQuantTrade and #ForeverQuantTrade.queue > 0)                         -- 还有排队没买的
                 or (ForeverQuantPool and ForeverQuantPool.Busy())                               -- 快扫还没查完
+                or (ForeverQuantTrade and ForeverQuantTrade.backlog)                            -- 包里积压多：先上架
             if ForeverQuantScan.running or busy then
                 autoNextAt = math.max(autoNextAt, GetTime() + AUTO_INTERVAL)                    -- 间隔从"忙完"算起，不抢买入和查价的时间
             elseif GetTime() >= autoNextAt then
@@ -4433,7 +4434,7 @@ function Trade.ControlTick(scanning)
     local now = GetTime()
     local P = ForeverQuantPool
     if P and now >= (Trade.ctlScanAt or 0) and not ForeverQuantScan.running and not P.Busy() and Trade.state == "idle"
-        and not (ForeverQuantPeer and ForeverQuantPeer.Busy()) then
+        and not (ForeverQuantPeer and ForeverQuantPeer.Busy()) and not Trade.backlog then
         Trade.ctlScanAt = now + 30
         if ForeverQuantAction and not ForeverQuantAction.key then ForeverQuantAction.Bind() end
         P.StartBlue(true)
@@ -4965,6 +4966,10 @@ Pricing.frame:SetScript("OnEvent", function()
         prices = rest
     end
     PriceDecide(c.h, prices)
+    -- 包里还有同名的：用这一次查到的同款价一起定，不再各查一遍（查询是限速的，和买入、扫货抢同一个额度）
+    for _, o in ipairs(ForeverQuantDB.holdings or {}) do
+        if o ~= c.h and o.item_id == c.h.item_id and o.name == c.h.name and not o.fixed and not o.ctl and not PriceFresh(o) then PriceDecide(o, prices) end
+    end
 end)
 Pricing.frame:SetScript("OnUpdate", function()
     local c = Pricing.cur
@@ -5134,6 +5139,28 @@ postFrame:SetScript("OnUpdate", function(_, elapsed)
     end
     -- 蓝武（控价的货、自动买进的蓝武）听「自动管理蓝装」的：它开着、拍卖行开着、轮到了就挂，只挂蓝武，绿装的待上架不动
     local allowAll = TradeCfg().autoPress or Trade.batch
+    -- 积压多了先上架（玩家 2026-12-06 同意）：包里能挂的攒到 20 件以上，绿装、蓝装的扫货先停，全部查询额度给上架；挂到剩 3 件以内再恢复。
+    -- 只在真的在自动上架时才停（开着自动上架、拍卖行开着、电脑端在线），不然会变成既不扫也不挂。最多连停 10 分钟，之后至少放 5 分钟扫货。
+    -- 已经排队要买的照买；大宗 / 囤货那一遍不停。/fq backlog off 关掉。
+    if GetTime() >= (Trade.backlogAt or 0) then
+        Trade.backlogAt = GetTime() + 2
+        local n, now = 0, GetTime()
+        if allowAll and not ForeverQuantDB.backlogOff and Action.keyIdx and Action.Online() and AuctionHouseFrame and AuctionHouseFrame:IsShown() then
+            for _, h in ipairs(holdings) do
+                if not h.ctl and Trade.Postable(h) and FindInBags(h.item_id, h.suffix_id, h.name) then n = n + 1 end
+            end
+        end
+        if Trade.backlog then
+            if n <= 3 or now - Trade.backlog > 600 then
+                print(string.format("|cff55ccffFQ|r 积压%s，扫货恢复。", n <= 3 and "挂完了" or string.format("挂了 10 分钟还剩 %d 件，先放扫货跑 5 分钟", n)))
+                if n > 3 then Trade.backlogRest = now + 300 end
+                Trade.backlog = nil
+            end
+        elseif n >= 20 and now >= (Trade.backlogRest or 0) then
+            Trade.backlog = now
+            print(string.format("|cff55ccffFQ|r 包里有 %d 件等着上架：扫货先停，先把货挂完。", n))
+        end
+    end
     local ctlGo = false
     if not allowAll and Trade.blue.post then
         for _, h in ipairs(holdings) do
@@ -6474,6 +6501,12 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         local C, P = ForeverQuantPool.CORNER, ForeverQuantPool
         print(string.format("|cff55ccffFQ|r |cffff8000买断重挂|r：%s。蓝 / 紫装挂价不超过参照价的 %d%%、全行在售不超过 %d 件、日销 %d 以上、低价单加手里的不超过 %d 件（且不超过日销的一半）、合计本钱不超过 %s 时，把低价的全买下按参照价重挂。归「蓝装买入」开关管。/fq corner on | off",
             P.CornerOn() and "|cff40ff40开|r" or "|cffff6060关|r", C.frac * 100, C.maxListed, C.minSpd, C.maxHold, SilverText(math.floor(P.Budget().total * C.capFrac))))
+    elseif cmd == "backlog" then                            -- 积压多了先上架：/fq backlog 看状态；/fq backlog on | off
+        local sub = string.match(string.lower(msg or ""), "^%a+%s+(%a+)")
+        if sub == "on" or sub == "off" then ForeverQuantDB.backlogOff = (sub == "off") or nil end
+        if ForeverQuantDB.backlogOff then ForeverQuantTrade.backlog = nil end
+        print(string.format("|cff55ccffFQ|r 积压先上架：%s%s。包里能挂的到 20 件就停扫货先上架，剩 3 件以内恢复；最多连停 10 分钟。/fq backlog on | off",
+            ForeverQuantDB.backlogOff and "|cffff6060关|r" or "|cff40ff40开|r", ForeverQuantTrade.backlog and "，现在正停着扫货" or ""))
     elseif cmd == "char" then
         ForeverQuantChar.Command(string.match(string.lower(msg or ""), "^%a+%s+(%a+)%s*(%w*)"))
     elseif cmd == "drop" then                               -- /fq drop 16252：待上架里这种货其实已经不在手上了（卖掉了没销号）——只把不在背包里的拿掉，不记账
