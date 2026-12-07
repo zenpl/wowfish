@@ -85,6 +85,16 @@ class Walker:
             self._send(k, False)
         self.down.clear()
 
+    def clear_stuck(self):
+        """把方向键各点一下（按下 30 毫秒再松开）。2026-12-06 角色原地向左转了几个小时：最后一段指令是 左 → 右 → 结束，
+        松开键的那一下游戏没收到（窗口失焦时松开、或者按下松开挨得太近被吞了），游戏里就一直当左键按着，而我们这边以为早松了。
+        再点一下，游戏就会收到一次完整的按下和松开。每段路走完、窗口重新回到前台时都做一次；多走的那一点点可以忽略。"""
+        for k in ("Left", "Right", "Up"):
+            self._send(k, True)
+            time.sleep(0.03)
+            self._send(k, False)
+            time.sleep(0.03)
+
     def apply(self, cmd):
         """cmd：0 = 没有指令。返回 True 表示这一轮归走路管（主循环别的事先不做）。"""
         if sys.platform == "darwin":
@@ -97,6 +107,8 @@ class Walker:
                         log("走路指令序列" + self.seen)
                         self.seen = ""
                     log(f"走路指令结束，按键已松开（这一段 {time.time() - self.since:.0f} 秒）")
+                    time.sleep(0.05)
+                    self.clear_stuck()
             self.last, self.since, self.locked = 0, None, False
             return False
         if self.since is None:
@@ -261,9 +273,15 @@ def main():
         while True:
             analysis.tick()
             if not kb.wow_focused():
+                if walker.down or walker.since:
+                    walker.lost_focus = True     # 走到一半窗口没了：这时发的"松开"游戏收不到，回来要补一次
                 walker.release_all()             # 窗口不在前台：走到一半也立刻松开
                 time.sleep(0.5)
                 continue
+            if getattr(walker, "lost_focus", False):
+                walker.lost_focus = False
+                walker.clear_stuck()
+                log("窗口回到前台：上次走到一半失焦，方向键各点了一下，防止游戏里还当它按着")
             scr = read_screen()
 
             # 0) 走路（去信箱取信）：按住插件说的键，别的先不管；指令变得快，所以这一段查得勤
