@@ -54,7 +54,7 @@ def read_screen():
         block = b[pos[0]:pos[0] + 10, pos[1]:pos[1] + 10]
         if int(block.max()) - int(block.min()) <= 6:
             idx = int(round(float(np.median(block)) / 30.0))
-            out["walk"] = idx if 1 <= idx <= 6 else 0
+            out["walk"] = idx if 1 <= idx <= 7 else 0
     for name, m in (("ok", (g > 243) & (r < 12) & (b < 12)), ("full", (r > 243) & (g < 12) & (b < 12)),
                     ("dead", (r > 243) & (g > 116) & (g < 140) & (b < 12))):
         if vision.solid_block(m) is not None:
@@ -85,13 +85,13 @@ class Walker:
             self._send(k, False)
         self.down.clear()
 
-    def clear_stuck(self):
+    def clear_stuck(self, hold=0.03):
         """把方向键各点一下（按下 30 毫秒再松开）。2026-12-06 角色原地向左转了几个小时：最后一段指令是 左 → 右 → 结束，
         松开键的那一下游戏没收到（窗口失焦时松开、或者按下松开挨得太近被吞了），游戏里就一直当左键按着，而我们这边以为早松了。
         再点一下，游戏就会收到一次完整的按下和松开。每段路走完、窗口重新回到前台时都做一次；多走的那一点点可以忽略。"""
         for k in ("Left", "Right", "Up"):
             self._send(k, True)
-            time.sleep(0.03)
+            time.sleep(hold)
             self._send(k, False)
             time.sleep(0.03)
 
@@ -125,6 +125,13 @@ class Walker:
             if len(self.seen) > 160:
                 log("走路指令序列" + self.seen)
                 self.seen = ""
+        if cmd == 7:                              # 插件的看门狗：没在走路，人却一直在转——把方向键各点一下
+            if self.last != 7:
+                self.release_all()
+                self.clear_stuck(0.15)
+                log("插件报告角色在原地转：方向键各点了一下")
+            self.last = cmd
+            return True
         want = set(self.HOLD.get(cmd, ()))
         for k in self.down - want:
             self._send(k, False)

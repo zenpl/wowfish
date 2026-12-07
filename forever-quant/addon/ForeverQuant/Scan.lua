@@ -1647,7 +1647,7 @@ do
         return was
     end
     -- 上一趟半路停了：从现在站的地方顺着录的路线走回拍卖师，把拍卖行重新打开。离路线太远就不走（返回 false）。
-    function W.Resume()
+    function W.Resume(far)
         local c = W.Cfg()
         if W.Busy() or W.rec or not W.Ready() then return false, "现在走不了" end
         local x, y, f = W.Pos()
@@ -1659,10 +1659,11 @@ do
             local d = Dist(x, y, c.path[i])
             if d < bd then bi, bd = i, d end
         end
-        if bd > W.CFG.offPath then return false, string.format("离录的路线 %.0f 码，接不上", bd) end
+        if bd > (far and 40 or W.CFG.offPath) then return false, string.format("离录的路线 %.0f 码，接不上", bd) end
         W.startedAt = GetTime()
         W.Leg("toAH")
         W.i = #c.path - bi + 1
+        W.joining = far and bd > W.CFG.offPath or false       -- /fq walk join：离得远，先直线走回路线上（中间有墙就会卡住停下）
         if c.log and #c.log < 900 then c.log[#c.log + 1] = string.format("resume %.1f %.1f %d", x, y, W.i) end
         Say("取信：从停下的地方走回拍卖师。")
         return true
@@ -1719,6 +1720,9 @@ do
             if math.abs(got) > math.rad(15) and (got > 0) ~= (dir > 0) then
                 c.turn = -(c.turn or 1)
                 Say("取信：转向键和朝向的关系跟默认的相反，已经换过来。")
+                -- 一段路上换两回 = 不是关系反了，是按键没按预期起作用（2026-12-07 05:00 左右键来回换了 147 秒，人在原地打转）：停下，松开所有键重来
+                W.flips = (W.flips or 0) + 1
+                if W.flips >= 2 then W.fail = "转向键不听使唤（左右来回换了两回），停下" end
             end
             W.turnT, W.turnF = now, f
         end
@@ -1856,6 +1860,7 @@ do
         else for i = #c.path, 1, -1 do pts[#pts + 1] = c.path[i] end end
         W.state, W.pts, W.i, W.turning = state, pts, 1, false
         W.fwdSince, W.seg, W.turnT, W.tries, W.nextTry, W.scanOff, W.fail = nil, nil, nil, 0, 0, 0, nil
+        W.flips, W.joining = 0, false
     end
     -- 每帧算一次该按什么。返回指令号；-1 = 走到了；nil + 原因 = 该停手。
     function W.Steer(x, y, f, now)
@@ -1868,7 +1873,8 @@ do
             if d <= bd then best, bd = j, d end
         end
         W.i = best
-        if bd > C.offPath then return nil, string.format("离录的路线 %.0f 码了，偏太多，停下", bd) end
+        if W.joining and bd <= 3 then W.joining = false end
+        if bd > C.offPath and not W.joining then return nil, string.format("离录的路线 %.0f 码了，偏太多，停下", bd) end
         local t = W.i                                                    -- 瞄的点：前面第一个离得够远的
         while t < n and Dist(x, y, pts[t]) < C.look do t = t + 1 end
         local p = pts[t]
@@ -1931,6 +1937,28 @@ do
     function W.Tick(elapsed)
         if W.rec then return W.RecTick() end
         if W.state == "idle" then
+            -- 看门狗：没在走路，人却一直朝一个方向转（2026-12-06 / 07 两次原地转了几个小时，像是游戏里还当转向键按着）。
+            -- 连着 3 秒都在同一个方向转、又不是你按着鼠标右键在转，就亮 7 号色块一秒：请电脑端把左右方向键各点一下。5 秒内不重复。
+            W.wdT = (W.wdT or 0) + elapsed
+            if W.wdUntil and GetTime() >= W.wdUntil then W.wdUntil = nil; W.Show(0) end
+            if W.wdT >= 0.5 then
+                W.wdT = 0
+                local f = GetPlayerFacing and GetPlayerFacing()
+                local d = (f and W.wdF) and Norm(f - W.wdF) or 0
+                W.wdF = f
+                local dir = (math.abs(d) > math.rad(20) and not (IsMouselooking and IsMouselooking())) and (d > 0 and 1 or -1) or 0
+                if dir ~= 0 and dir == W.wdDir then W.wdN = (W.wdN or 0) + 1 else W.wdN = 0 end
+                W.wdDir = dir
+                if W.wdN >= 6 and GetTime() >= (W.wdNext or 0) then
+                    W.wdN, W.wdNext, W.wdUntil = 0, GetTime() + 5, GetTime() + 1
+                    W.wdSaid = (W.wdSaid or 0) + 1
+                    if W.wdSaid <= 3 then Say("没在走路，人却一直在转：请电脑端把左右方向键各点一下。") end
+                    if ForeverQuantDB and ForeverQuantDB.walk and ForeverQuantDB.walk.log and #ForeverQuantDB.walk.log < 900 then
+                        table.insert(ForeverQuantDB.walk.log, "spin " .. date("%H:%M:%S"))
+                    end
+                    W.Show(7)
+                end
+            end
             -- 自动出发：开着、拍卖行开着、别的都闲着、有新信、离上一趟够久
             W.idleTick = (W.idleTick or 0) + elapsed
             if W.idleTick < 5 then return end
@@ -2075,6 +2103,9 @@ do
             W.RecStart()
         elseif sub == "go" then
             local ok, why = W.Begin(true)
+            if not ok then Say("没出发：" .. tostring(why)) end
+        elseif sub == "join" then                            -- 人被带偏了（离路线 8 到 40 码）：直线走回路线，再顺着走回拍卖师
+            local ok, why = W.Resume(true)
             if not ok then Say("没出发：" .. tostring(why)) end
         elseif sub == "stop" then
             if W.rec then W.rec = nil; Say("不录了。") else W.Stop("你叫停了", true) end
