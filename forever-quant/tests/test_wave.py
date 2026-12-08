@@ -163,6 +163,15 @@ ForeverQuantDB = {
         rows = db.execute("SELECT idx, kind, amount, src FROM game_ledger WHERE book='ledger' ORDER BY idx").fetchall()
         self.assertEqual(rows, [(1, "BUY", 6900, "wire"), (2, "BUY", 6900, "saved"), (3, "POST", 9900, "wire")])
         self.assertEqual(db.execute("SELECT amount, extra FROM game_ledger WHERE book='trade'").fetchall(), [(9900, "9900")])
+
+    def test_saved_file_after_trim_keeps_numbering(self):
+        import sqlite3
+        from quant import ledger
+        db = sqlite3.connect(":memory:")
+        text = ('ForeverQuantDB = {\r\n["ledgerBase"] = 100,\r\n["ledger"] = {\r\n"1794686802|BUY|7406|14330|1|6900|腰带|", -- [1]\r\n},\r\n'
+                '["tradeBase"] = 40,\r\n["tradeLog"] = {\r\n"1794686900|POST|7406|14330|9900|9900|腰带", -- [1]\r\n},\r\n}\r\n')
+        self.assertEqual(ledger.import_saved(db, text), 2)
+        self.assertEqual(db.execute("SELECT book, idx FROM game_ledger ORDER BY book").fetchall(), [("ledger", 101), ("trade", 41)])
         rep = ledger.report(db, now=1794690000)
         self.assertNotIn("缺", rep); self.assertIn("BUY", rep)
 

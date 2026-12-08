@@ -2666,6 +2666,15 @@ ev:RegisterEvent("PLAYER_LOGIN")
 ev:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 ev:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then
+        -- 存盘文件读不进来时的补救（2026-12-07 出过一次：文件大到游戏拒读，报 constant table overflow）：
+        -- 电脑端把修好的数据临时放进插件文件里的 ForeverQuantRestore，这里接回来。同一份只接一次。
+        if type(ForeverQuantRestore) == "table" and ForeverQuantRestore.restoreStamp
+            and (not ForeverQuantDB or ForeverQuantDB.restoredFrom ~= ForeverQuantRestore.restoreStamp) then
+            ForeverQuantDB = ForeverQuantRestore
+            ForeverQuantDB.restoredFrom, ForeverQuantDB.restoreStamp = ForeverQuantDB.restoreStamp, nil
+            print("|cff55ccffFQ|r 存盘数据已从电脑端的备份接回来。")
+        end
+        ForeverQuantRestore = nil
         ForeverQuantDB = ForeverQuantDB or {}
         ForeverQuantChar.Login()
         ForeverQuantDB.waveShow, ForeverQuantDB.waveSentAt, ForeverQuantDB.waveDoneAt = nil, nil, nil      -- 以前"点我存盘"那几步留下的标记，不用了
@@ -2890,7 +2899,7 @@ end
 local function TLog(kind, op, price)
     local lg = ForeverQuantDB.tradeLog
     lg[#lg + 1] = string.format("%d|%s|%d|%d|%d|%d|%s", time(), kind, op.item_id, op.suffix_id or 0, price or 0, op.target_unit_price or op.target or 0, op.name or "")
-    if ForeverQuantWire and ForeverQuantWire.Note then pcall(ForeverQuantWire.Note, "TRADE", #lg .. "\t" .. lg[#lg]) end      -- 记账本身不能被外发拖累
+    if ForeverQuantWire and ForeverQuantWire.Note then pcall(ForeverQuantWire.Note, "TRADE", ((ForeverQuantDB.tradeBase or 0) + #lg) .. "\t" .. lg[#lg]) end      -- 记账本身不能被外发拖累
 end
 
 function Trade.Enqueue()            -- 把当前名单里够格的候选排进队列
@@ -4992,6 +5001,106 @@ function Trade.PostDur(h)
 end
 -- 这件待上架的货在不在背包里（不在 = 还在信箱，要去取）。取信那边用它判断有没有货要取
 function Trade.InBags(h) return h and h.item_id and FindInBags(h.item_id, h.suffix_id, h.name) ~= nil or false end
+-- 同一个名字可以是两件不同的货：这个服「斥候外套」有 6584（25 级）和 15524（31 级）两个编号，手套、腰带也一样。
+-- 流拍退回来的货是按名字认的，认回来时可能套上了另一个编号；待上架记录的编号和包里那件对不上，就永远"不在包里"、永远不挂
+-- （2026-12-08 玩家发现外套和手套老是漏挂：包里 20 来件没人管，名单上 70 多条找不到货的记录）。
+-- 这里对一遍：记录的编号在包里没货、而包里正好有同名、另一个编号、还没人认的货 → 把记录改到那个编号上，价重新查。
+-- bagList 只给测试用：{ { id =, name = }, ... }
+function Trade.FixIds(bagList)
+    local hs = ForeverQuantDB and ForeverQuantDB.holdings
+    if not hs or #hs == 0 then return 0 end
+    if not bagList then
+        bagList = {}
+        local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
+        local getSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+        for bag = 0, 4 do
+            for slot = 1, (getSlots(bag) or 0) do
+                local link = getLink(bag, slot)
+                local id, name = link and tonumber(string.match(link, "item:(%d+)")), link and string.match(link, "%[(.-)%]")
+                if id and name then bagList[#bagList + 1] = { id = id, name = name } end
+            end
+        end
+    end
+    local inBag, byName, have = {}, {}, {}
+    for _, e in ipairs(bagList) do
+        local k = e.id .. ":" .. e.name
+        inBag[k] = (inBag[k] or 0) + 1
+        byName[e.name] = byName[e.name] or {}
+        byName[e.name][e.id] = true
+    end
+    for _, h in ipairs(hs) do local k = (h.item_id or 0) .. ":" .. (h.name or "") have[k] = (have[k] or 0) + 1 end
+    local n = 0
+    for _, h in ipairs(hs) do
+        local k = (h.item_id or 0) .. ":" .. (h.name or "")
+        if h.name and byName[h.name] and not h.ctl and (inBag[k] or 0) < have[k] then
+            for id2 in pairs(byName[h.name]) do
+                local k2 = id2 .. ":" .. h.name
+                if id2 ~= h.item_id and inBag[k2] > (have[k2] or 0) then
+                    have[k], have[k2] = have[k] - 1, (have[k2] or 0) + 1
+                    h.item_id = id2
+                    local kn = Trade.Known(id2, h.name)
+                    if kn then h.suffix_id = kn.suffix or h.suffix_id; h.target = kn.target or h.target end
+                    h.anchor, h.post, h.priced_at, h.wait, h.waitLow, h.lowSince, h.fail, h.failRounds, h.vendor = nil
+                    n = n + 1
+                    break
+                end
+            end
+        end
+    end
+    return n
+end
+-- 排查"包里的货为什么没挂"：把背包里每件货对一遍待上架名单，说出卡在哪一条。/fq bagwhy。结果也存进 bagWhy，电脑端能读。
+function Trade.BagWhy()
+    local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
+    local getSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+    local used, agg, order = {}, {}, {}
+    for bag = 0, 4 do
+        for slot = 1, (getSlots(bag) or 0) do
+            local link = getLink(bag, slot)
+            if link then
+                local id, suffix = string.match(link, "item:(%d+):[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d*)")
+                id, suffix = tonumber(id) or 0, tonumber(suffix) or 0
+                local name = string.match(link, "%[(.-)%]") or "?"
+                local why, hit
+                for _, h in ipairs(ForeverQuantDB.holdings or {}) do
+                    if not used[h] and h.item_id == id and (h.name == name or (h.suffix_id or 0) == suffix and suffix ~= 0) then hit = h break end
+                end
+                if not hit then
+                    local same = 0
+                    for _, h in ipairs(ForeverQuantDB.holdings or {}) do if h.item_id == id then same = same + 1 end end
+                    why = "没有待上架记录" .. (Trade.Known(id, name) and "（名单上有这件，/fq sell 能认领）" or "（名单上也没有）")
+                        .. (same > 0 and ("；同编号别的后缀有 " .. same .. " 条记录") or "")
+                else
+                    used[hit] = true
+                    if hit.vendor then why = "标成卖店"
+                    elseif (hit.fail or 0) >= 2 then why = "挂失败 " .. hit.fail .. " 次，轮 " .. (hit.failRounds or 0)
+                    elseif hit.hold then why = "被按住（hold）"
+                    elseif hit.wait and time() < hit.wait then why = "等价到 " .. date("%H:%M", hit.wait)
+                    elseif Pricing.Behind(hit) then why = "同名一次只挂一件，前面还有"
+                    elseif hit.name ~= name then why = "能挂，但记录上的名字是「" .. (hit.name or "?") .. "」"
+                    else why = "能挂" .. (hit.priced_at and ("，上次查价 " .. date("%m-%d %H:%M", hit.priced_at)) or "，还没查过价") .. (hit.ctl and "，控价" or "") end
+                end
+                local k = name .. "\t" .. why
+                if not agg[k] then agg[k] = 0; order[#order + 1] = k end
+                agg[k] = agg[k] + 1
+            end
+        end
+    end
+    local out, ghosts = {}, 0
+    for _, k in ipairs(order) do
+        local name, why = string.match(k, "^(.-)\t(.*)$")
+        out[#out + 1] = string.format("%s ×%d：%s", name, agg[k], why)
+    end
+    for _, h in ipairs(ForeverQuantDB.holdings or {}) do
+        if not used[h] then ghosts = ghosts + 1; out[#out + 1] = string.format("（不在包里的记录）%s  fail=%s", h.name or "?", tostring(h.fail or 0)) end
+    end
+    ForeverQuantDB.bagWhy = { t = time(), lines = out }
+    local shown = 0
+    for _, l in ipairs(out) do
+        if shown < 25 and not string.find(l, "：能挂，", 1, true) and not string.find(l, "^（不在包里") and not string.find(l, "名单上也没有", 1, true) then print("|cff55ccffFQ|r " .. l); shown = shown + 1 end
+    end
+    print(string.format("|cff55ccffFQ|r 背包对账：共 %d 行，不在包里的记录 %d 条。全部结果已存下。", #out, ghosts))
+end
 ForeverQuantTradeInBags = Trade.InBags
 -- 流拍一次算几次：流拍惩罚、降价这些规矩都是按"挂满 8 小时没卖掉 = 1 次"定的，挂 2 小时流拍只算 1/4 次
 function Trade.ExpUnit(durHours) return math.min(1, (durHours or 8) / 8) end
@@ -5273,12 +5382,48 @@ local function ParseLink(link)
     return tonumber(id) or 0, tonumber(suffix) or 0, string.match(link, "%[(.-)%]") or "?"
 end
 
+-- 两本只增不减的账要封顶。游戏读存盘文件有个硬限制：一个文件里不同的字符串和数字加起来不能超过 262143 个，
+-- 超了整个文件拒读（constant table overflow），等于所有记录都没了。2026-12-07 流水 13 万行、操作日志 6 万行时撞上了。
+-- 电脑端的数据库里每一条都有（按"第几条"记），所以游戏里只留近的：流水留最近 5 天、最多 7 万行；操作日志游戏里没人读，留 5000 行。
+-- 裁掉了多少条记在 ledgerBase / tradeBase 里，"第几条"照旧往上数，电脑端对得上。登录和退出（存盘前）各裁一次。
+function ForeverQuantTrimBooks(now)
+    local db = ForeverQuantDB
+    if type(db) ~= "table" then return 0, 0 end
+    local function cut(key, baseKey, from)
+        local lg = db[key]
+        if from <= 1 then return 0 end
+        local new = {}
+        for i = from, #lg do new[#new + 1] = lg[i] end
+        db[key], db[baseKey] = new, (db[baseKey] or 0) + from - 1
+        return from - 1
+    end
+    local a, b = 0, 0
+    local lg = db.ledger
+    if type(lg) == "table" and #lg > 2000 then
+        local cutoff, from = (now or time()) - 5 * 86400, #lg + 1
+        for i = 1, #lg do
+            if (tonumber(string.match(lg[i], "^(%d+)|")) or 0) >= cutoff then from = i break end
+        end
+        from = math.max(math.min(from, #lg - 1999), #lg - 69999)      -- 至少留 2000 行，最多留 7 万行
+        if from > 1000 then a = cut("ledger", "ledgerBase", from) end -- 攒够一千行再裁，免得每次登录都换一张表
+    end
+    lg = db.tradeLog
+    if type(lg) == "table" and #lg > 8000 then b = cut("tradeLog", "tradeBase", #lg - 4999) end
+    return a, b
+end
+do
+    local f = CreateFrame("Frame")
+    f:RegisterEvent("PLAYER_LOGIN")
+    f:RegisterEvent("PLAYER_LOGOUT")
+    f:SetScript("OnEvent", function() pcall(ForeverQuantTrimBooks) end)
+end
+
 local function LAdd(kind, id, suffix, qty, total, name, extra)
     ForeverQuantDB.ledger = ForeverQuantDB.ledger or {}
     local lg = ForeverQuantDB.ledger
     lg[#lg + 1] = string.format("%d|%s|%d|%d|%d|%d|%s|%s", Ledger.stamp or time(), kind, id or 0, suffix or 0, qty or 1, total or 0,
         string.gsub(name or "?", "|", "/"), extra or "")
-    if ForeverQuantWire and ForeverQuantWire.Note then pcall(ForeverQuantWire.Note, "LEDGER", #lg .. "\t" .. lg[#lg]) end      -- 不等重载，这一笔直接送到电脑上（"第几条<TAB>原始行"）
+    if ForeverQuantWire and ForeverQuantWire.Note then pcall(ForeverQuantWire.Note, "LEDGER", ((ForeverQuantDB.ledgerBase or 0) + #lg) .. "\t" .. lg[#lg]) end      -- 不等重载，这一笔直接送到电脑上（"第几条<TAB>原始行"）
     -- 蓝色武器卖出了：在聊天栏单独醒目地报一句（批量核对老账时推出来的不报）
     if (kind == "SOLD" or kind == "PAID") and extra ~= "按件数核对" and extra ~= "排除法" and Ledger.IsBlue(name) then
         Ledger.Build()
@@ -5460,6 +5605,10 @@ function Ledger.BagCheck()
     if not (ForeverQuantDB and ForeverQuantDB.ledger) or (InCombatLockdown and InCombatLockdown()) then return 0 end
     local bags = Ledger.BagNames()
     if not next(bags) then return 0 end
+    do
+        local fixed = ForeverQuantTrade.FixIds()
+        if fixed > 0 then print(string.format("|cff55ccffFQ|r %d 条待上架记录的物品编号和包里的货对不上（同名不同编号），已改正，会重新查价上架。", fixed)) end
+    end
     Ledger.Build()
     local cover, back, open, unk = {}, {}, {}, {}           -- 名字 -> 已经有着落的件数 / 账上可能退回来的件数 / 其中还标着在售的 / 去向不明的
     for _, h in ipairs(ForeverQuantDB.holdings or {}) do if h.name then cover[h.name] = (cover[h.name] or 0) + 1 end end
@@ -5488,6 +5637,7 @@ function Ledger.BagCheck()
         end
     end
     Ledger.quiet = nil
+    if #found > 0 then ForeverQuantTrade.FixIds() end        -- 刚认回来的那几件，编号按包里的实物为准
     if #found > 0 then
         print(string.format("|cff55ccffFQ|r 背包里有 %d 件是拍卖行到期退回来的，已放回待上架，会降一点价重挂：%s", #found, table.concat(found, "、", 1, math.min(#found, 8)) .. (#found > 8 and " …" or "")))
         if frame:IsShown() then Refresh() end
@@ -6279,6 +6429,9 @@ ForeverQuantModes.Sweep = function()
 end
 
 SLASH_FOREVERQUANT1 = "/fq"
+-- 聊天框开着中文输入时，"/fq 空格"会被输入法吃成汉字：留一个不带空格的写法给电脑端排查用
+SLASH_FQBAGWHY1 = "/fqbagwhy"
+SlashCmdList["FQBAGWHY"] = function() ForeverQuantTrade.BagWhy() end
 -- 上架按钮现在该显示什么、能不能点
 ForeverQuantModes.SellState = function()
     local hs = (ForeverQuantDB and ForeverQuantDB.holdings) or {}
@@ -6383,6 +6536,8 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
             if Trade.AutoReprice() == 0 then print("|cff55ccffFQ|r 没有挂得比自己卖出价高一半以上的（或者「我的拍卖」还没刷新，点开一次「拍卖」页签再试）。") end
         elseif id then Trade.Reprice(tonumber(id), tonumber(n), tonumber(silver) * 100)
         else print("|cff55ccffFQ|r 用法：/fq reprice 物品ID 件数 新价（银）。例：/fq reprice 9809 3 115 = 把 9809 里挂得最贵的 3 件撤下来按 1 金 15 银重挂；新价填 0 = 贴着同款最低价挂。") end
+    elseif cmd == "bagwhy" then
+        Trade.BagWhy()
     elseif cmd == "sell" then
         ForeverQuantModes.Sell()
     elseif cmd == "unsell" then

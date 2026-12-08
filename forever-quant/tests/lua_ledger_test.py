@@ -1326,5 +1326,41 @@ L.execute("""
     table.remove(R); table.remove(R); P.recipeIds = nil""")
 check("配方自动买：只有点了名的进名单，C 档；比买入线贵的不细查，便宜的细查", g.RE1 and g.RE2 and g.RE3)
 check("配方自动买：预算 200 金时单张 4 金封顶、配方合计 12 金封顶（不影响蓝装）；扫货那一遍会轮到配方", g.RE4 and g.RE5 and g.RE6)
+L.execute("""
+    local keepDB, keepNote = ForeverQuantDB, ForeverQuantWire and ForeverQuantWire.Note
+    local now = 1800000000
+    local led, tl = {}, {}
+    for i = 1, 90000 do led[i] = (now - (90000 - i) * 10) .. "|POST|1|0|1|100|x" .. i .. "|" end      -- 十秒一行：5 天 = 43200 行
+    for i = 1, 9000 do tl[i] = now .. "|POST|1|0|1|1|y" .. i end
+    ForeverQuantDB = { ledger = led, tradeLog = tl, ledgerBase = 7 }
+    TB1a, TB1b = ForeverQuantTrimBooks(now)
+    TB2 = #ForeverQuantDB.ledger == 43201 and ForeverQuantDB.ledgerBase == 7 + 90000 - 43201 and ForeverQuantDB.ledger[1] == led[90000 - 43200]
+    TB3 = #ForeverQuantDB.tradeLog == 5000 and ForeverQuantDB.tradeBase == 4000 and ForeverQuantDB.tradeLog[5000] == tl[9000]
+    TB4a, TB4b = ForeverQuantTrimBooks(now)                                -- 再来一次：没什么可裁
+    local big = {}
+    for i = 1, 80000 do big[i] = now .. "|POST|1|0|1|100|z" .. i .. "|" end -- 全是今天的：按 7 万行封顶
+    ForeverQuantDB = { ledger = big }
+    ForeverQuantTrimBooks(now)
+    TB5 = #ForeverQuantDB.ledger == 70000 and ForeverQuantDB.ledgerBase == 10000
+    ForeverQuantDB = keepDB""")
+check("两本账封顶：流水留 5 天且不超 7 万行、操作日志留 5000 行，裁掉的条数记进 base，再裁一次不动",
+      g.TB1a == 90000 - 43201 and g.TB1b == 4000 and g.TB2 and g.TB3 and g.TB4a == 0 and g.TB4b == 0 and g.TB5)
+L.execute("""
+    local keep = ForeverQuantDB
+    ForeverQuantDB = { known = { ["15524:孤狼之斥候外套"] = { suffix = 14306, target = 7200 } }, holdings = {
+        { item_id = 6584, name = "孤狼之斥候外套", suffix_id = 14306, target = 4000, priced_at = 5, post = 4000, fail = 9, vendor = true },
+        { item_id = 6584, name = "孤狼之斥候外套", suffix_id = 14306, target = 4100 },
+        { item_id = 6586, name = "夜枭之斥候手套", target = 3000 },
+        { item_id = 100, name = "别的货", target = 1 } } }
+    local T = ForeverQuantTrade
+    FX1 = T.FixIds({ { id = 15524, name = "孤狼之斥候外套" }, { id = 6584, name = "孤狼之斥候外套" }, { id = 15527, name = "夜枭之斥候手套" }, { id = 999, name = "别的货" } })
+    local h = ForeverQuantDB.holdings
+    FX2 = h[1].item_id == 15524 and h[1].target == 7200 and h[1].priced_at == nil and h[1].fail == nil and h[1].vendor == nil
+    FX3 = h[2].item_id == 6584 and h[2].target == 4100                    -- 包里确实有一件 6584：这条不动
+    FX4 = h[3].item_id == 15527 and h[3].target == 3000 and h[4].item_id == 999
+    FX5 = T.FixIds({ { id = 15524, name = "孤狼之斥候外套" }, { id = 6584, name = "孤狼之斥候外套" }, { id = 15527, name = "夜枭之斥候手套" } })
+    ForeverQuantDB = keep""")
+check("同名不同编号：记录的编号在包里没货、包里有同名另一编号没人认的 → 记录改过去并重新查价；对得上的不动；再跑一次不动",
+      g.FX1 == 3 and g.FX2 and g.FX3 and g.FX4 and g.FX5 == 0)
 print("全部通过" if ok else "有失败项")
 sys.exit(0 if ok else 1)

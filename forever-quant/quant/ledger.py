@@ -66,9 +66,15 @@ def saved_array(text, key):
     return out
 
 
+def saved_base(text, key):
+    """游戏里那张表前面已经裁掉了多少条（插件封顶时记的 ledgerBase / tradeBase）。"""
+    m = re.search(r'^\s*\["' + re.escape(key) + r'"\] = (\d+),', text, re.M)
+    return int(m.group(1)) if m else 0
+
+
 def import_saved(db, text):
-    return store(db, "ledger", list(enumerate(saved_array(text, "ledger"), 1)), "saved") + \
-        store(db, "trade", list(enumerate(saved_array(text, "tradeLog"), 1)), "saved")
+    return store(db, "ledger", list(enumerate(saved_array(text, "ledger"), saved_base(text, "ledgerBase") + 1)), "saved") + \
+        store(db, "trade", list(enumerate(saved_array(text, "tradeLog"), saved_base(text, "tradeBase") + 1)), "saved")
 
 
 def _on_wire(db, cfg, msg):                      # 登记在 quant/inbox.py。正文每行 "第几条<TAB>原始行"
@@ -93,7 +99,7 @@ def report(db, days=1, tail=15, now=None):
     now = int(now or time.time())
     lt = time.localtime(now)
     since = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))) - (days - 1) * 86400
-    tot = db.execute("SELECT book, COUNT(*), MAX(idx), MAX(t), SUM(src='wire') FROM game_ledger GROUP BY book").fetchall()
+    tot = db.execute("SELECT book, COUNT(*), MAX(idx) - MIN(idx) + 1, MAX(t), SUM(src='wire') FROM game_ledger GROUP BY book").fetchall()
     if not tot:
         return "电脑上还没有流水：游戏里买卖一笔（像素通道会送来），或者重载一次界面。"
     out = []
