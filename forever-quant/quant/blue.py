@@ -45,45 +45,76 @@ def profile(series):
     return int(statistics.median(mins)), mins[len(mins) // 4], mins[len(mins) * 3 // 4], len(mins), recent
 
 
-def build(cfg, db, snapshot_id, max_req=60, max_age_hours=6, fetch=None, now=None):
+MAX_FETCH, PROFILE_HOURS = 120, 24
+
+
+def build(cfg, db, snapshot_id, max_req=60, max_age_hours=6, fetch=None, now=None, max_fetch=MAX_FETCH, cache=CACHE):
+    """一周序列按物品缓存 PROFILE_HOURS 小时，一次最多新拉 max_fetch 种（从没拉到过的先拉，其中值钱走量的先拉；再是最旧的），
+    行情站一报错就停，没拉到的下一轮接着拉——2026-12-11 以前是每次全部重拉、被限流的悄悄跳过，680 种里只有 145 种进了名单
+    （说服者、先知之刃这些高级紫装全在被跳过的里面）。现价、在售量、日销每次都用最新一张价格表的。
+    返回的 waiting = 还有几种没拉到过行情。"""
     now = now or time.time()
-    if fetch is None and CACHE.exists():
+    c = {}
+    if cache and cache.exists():
         try:
-            c = json.loads(CACHE.read_text(encoding="utf-8"))
-            if now - c.get("at", 0) < max_age_hours * 3600 and c.get("market") == cfg["market"]["id"] and c.get("v") == CACHE_VER:
-                return c["blue"]
-        except (ValueError, KeyError):
-            pass
+            c = json.loads(cache.read_text(encoding="utf-8"))
+        except ValueError:
+            c = {}
+    if c.get("market") != cfg["market"]["id"] or c.get("v") != CACHE_VER:
+        c = {}
+    blue0 = c.get("blue") or {}
+    if fetch is None and blue0 and now - c.get("at", 0) < max_age_hours * 3600 and not blue0.get("waiting") and c.get("snap") == snapshot_id:
+        return blue0
     gdb = gear_db(cfg)
     if not gdb:
         return None
+    prof = c.get("prof") or {}
     quotes = {r["item_id"]: r for r in db.execute("SELECT * FROM quotes WHERE snapshot_id=?", (snapshot_id,))}
     pause = 0.15 if fetch is None else 0
     fetch = fetch or (lambda iid: collector.fetch_detail(cfg, db, iid))
-    items = []
+    cand = []
     for iid, q in quotes.items():
         g = gdb.get(iid)
         # 武器、防具都是蓝色和紫色都看（紫武 2026-11-20、紫甲 2026-12-01 玩家要的）
         if not g or g["cls"] not in (2, 4) or g["q"] not in (3, 4) or g["req"] > max_req or q["min_buyout"] <= 0:
             continue
+        cand.append((iid, q, g))
+    worth = lambda x: (x[1]["median"] or x[1]["min_buyout"] or 0) * min(x[1]["sold_per_day"] or 0, 20)
+    age = lambda x: (prof.get(str(x[0])) or {}).get("at", 0)
+    todo = sorted((x for x in cand if not age(x) or now - age(x) >= PROFILE_HOURS * 3600), key=lambda x: (age(x) > 0, age(x) if age(x) else -worth(x)))
+    fetched = 0
+    for iid, q, g in todo:
+        if max_fetch is not None and fetched >= max_fetch:
+            break
+        fetched += 1
         try:
             d = fetch(iid)
         except Exception:
-            continue
+            break
         pr = profile([(p.get("t"), p.get("min") or 0) for p in d.get("series") or []])
+        prof[str(iid)] = dict(at=now, pr=list(pr) if pr else None, lmed=int((d.get("latest") or {}).get("median") or 0))
         time.sleep(pause)
-        if not pr:
+    items, waiting, keep = [], 0, {}
+    for iid, q, g in cand:
+        p = prof.get(str(iid))
+        if not p:
+            waiting += 1
             continue
-        typ, low, high, n, recent = pr
-        last = (d.get("latest") or {})
-        lmed = int(last.get("median") or 0)              # 此刻全部挂单的中位价：大家现在都挂多少
+        keep[str(iid)] = p
+        if not p.get("pr"):
+            continue
+        typ, low, high, n, recent = p["pr"]
+        lmed = int(q["median"] or 0) if p["at"] != now else (p.get("lmed") or int(q["median"] or 0))      # 此刻全部挂单的中位价：大家现在都挂多少
         armor = g["cls"] == 4
         items.append(dict(lmed=lmed, item_id=iid, name=g["name"], armor=armor, epic=g["q"] == 4, req=g["req"], ilvl=g["ilvl"],
                           kind=ARMOR_SUB.get(g["sub"], "防具") if armor else SUB.get(g["sub"], "武器"),
                           cur=q["min_buyout"], qty=q["quantity"], typ=typ, low=low, high=high, recent=recent, spd=q["sold_per_day"] or 0, points=n))
-    blue = dict(at=int(now), items=items)
-    if items:
-        CACHE.write_text(json.dumps(dict(at=now, v=CACHE_VER, market=cfg["market"]["id"], blue=blue), ensure_ascii=False), encoding="utf-8")
+    for k, p in prof.items():                               # 这一张价格表上没货的：行情留着，回来时不用重拉
+        if k not in keep and now - p.get("at", 0) < 7 * 86400:
+            keep[k] = p
+    blue = dict(at=int(now), items=items, waiting=waiting)
+    if cache and (items or keep):
+        cache.write_text(json.dumps(dict(at=now, v=CACHE_VER, market=cfg["market"]["id"], snap=snapshot_id, blue=blue, prof=keep), ensure_ascii=False), encoding="utf-8")
     return blue
 
 
@@ -129,7 +160,16 @@ def sweep_tier(it, need):
     return "A" if s >= 4 else "B" if s == 3 else "C" if s == 2 else None
 
 
-def snipe(items, watch=(), need=None, min_typ=10000):
+EPIC_WATCH_TYP, EPIC_NOBUY_TYP = 1000000, 3000000
+
+
+def nobuy(it, nobuy_typ=EPIC_NOBUY_TYP):
+    """高价紫装只盯不买（玩家 2026-12-11：「高价紫装盯住不买，我来定规则」）：平时最低价到 nobuy_typ（300 金）的紫装，
+    游戏里只提醒，不管预算够不够都不自动买。"""
+    return bool(it.get("epic") and (it.get("typ") or 0) >= nobuy_typ)
+
+
+def snipe(items, watch=(), need=None, min_typ=10000, epic_watch_typ=EPIC_WATCH_TYP, nobuy_typ=EPIC_NOBUY_TYP):
     """挑出要在快扫里盯"超低价单"的蓝色武器：{物品ID: (类别, 买入线, 参照卖价, 档位)}。
     档位见 sweep_tier；你点名的（watch）至少算 B 档。平时最低价不到 1 金的不盯（赚头太薄）。
     买入线 = 参照卖价 × 这一档的折扣；参照卖价取"一周最低价中位"、"最近一天"、"此刻全部挂单的中位价"里最低的。
@@ -137,6 +177,18 @@ def snipe(items, watch=(), need=None, min_typ=10000):
     need = need or {}
     named = set(watch)
     out = {}
+    def forced(it):
+        # 平时 100 金以上的紫装：需求指数低、走得慢、面板没读到的也照样盯（以前这些全被筛掉，汉娜之刃、先知之刃都不在名单里），
+        # 但只提醒不买——第五项 True 就是「不买」。买入线一律按最严的 45%。
+        if not (it.get("epic") and (it.get("typ") or 0) >= epic_watch_typ):
+            return None
+        ref = min(it["typ"], it.get("recent") or it["typ"], it.get("lmed") or it["typ"])
+        return ("高价紫装", int(ref * SWEEP_FRAC["C"]), ref, "C", True)
+
+    for it in items:
+        f = forced(it)
+        if f:
+            out[it["item_id"]] = f
     for it in items:
         nd = (need.get(it["item_id"]) or {}).get("need")
         if it.get("armor") and nd is None:                # 防具还没读到面板、算不出需求指数的：先不盯，不能光凭走量就自动买
@@ -154,7 +206,7 @@ def snipe(items, watch=(), need=None, min_typ=10000):
             continue
         tag = "重点" if it["name"] in named else "小号" if it["item_id"] in TWINK else "走量" if spd >= 6 else "指数"
         ref = min(it["typ"], it.get("recent") or it["typ"], it.get("lmed") or it["typ"])
-        out[it["item_id"]] = (tag, int(ref * SWEEP_FRAC["C" if high else tier]), ref, tier)
+        out[it["item_id"]] = (tag, int(ref * SWEEP_FRAC["C" if high else tier]), ref, tier, nobuy(it, nobuy_typ))
     return out
 
 

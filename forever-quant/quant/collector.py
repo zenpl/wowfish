@@ -32,18 +32,44 @@ def parse_pricetable(text):
     return market, captured_at, rows
 
 
-def _get(cfg, path, etag=None):
+_RATE = {"left": None, "until": 0.0}      # 行情站回的限额：这一分钟还剩几次、什么时候重新计
+
+
+def _note_rate(headers, now):
+    try:
+        _RATE["left"] = int(headers.get("x-ratelimit-remaining"))
+        _RATE["until"] = now + float(headers.get("x-ratelimit-reset") or 60)
+    except (TypeError, ValueError):
+        pass
+
+
+def _get(cfg, path, etag=None, sleep=time.sleep, clock=time.time):
+    """行情站一分钟只给 30 次（回应头 x-ratelimit-*）。2026-12-11 查出来：蓝装名单一次要拉六百多种，以前不看限额连着拉，
+    第 25 次以后全被拒（429），被拒的又被悄悄跳过，结果名单只剩两成。现在：限额快用完就等到重新计；被拒了等一轮再试，最多两次。"""
     req = urllib.request.Request(cfg["api"]["base"] + path,
                                  headers={"User-Agent": cfg["api"]["user_agent"]})
     if etag:
         req.add_header("If-None-Match", etag)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return r.status, r.read().decode("utf-8"), r.headers.get("ETag")
-    except urllib.error.HTTPError as e:
-        if e.code == 304:
-            return 304, None, etag
-        raise
+    for attempt in range(3):
+        now = clock()
+        if _RATE["left"] is not None and _RATE["left"] <= 1 and now < _RATE["until"]:
+            sleep(min(_RATE["until"] - now, 65) + 1)
+            _RATE["left"] = None
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                _note_rate(r.headers, clock())
+                return r.status, r.read().decode("utf-8"), r.headers.get("ETag")
+        except urllib.error.HTTPError as e:
+            if e.code == 304:
+                return 304, None, etag
+            if e.code != 429 or attempt == 2:
+                raise
+            try:
+                wait = float(e.headers.get("Retry-After") or e.headers.get("x-ratelimit-reset") or 60)
+            except (TypeError, ValueError):
+                wait = 60
+            sleep(min(wait, 65) + 1)
+            _RATE["left"] = None
 
 
 def collect(cfg, db, force=False, now=None):

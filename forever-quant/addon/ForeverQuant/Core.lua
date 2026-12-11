@@ -3430,7 +3430,7 @@ function Pool.CornerOn() return not (ForeverQuantDB and ForeverQuantDB.cornerOff
 function Pool.Corner(kn, spd, prices)                      -- 返回 计划 { target, n, cost, have }；或者 nil 加一句为什么不做
     local C = Pool.CORNER
     local ref = kn.ref0 or kn.target or 0
-    if not Pool.CornerOn() or kn.recipe or kn.ctl or kn.bid or ref <= 0 then return nil, "不适用" end
+    if not Pool.CornerOn() or kn.recipe or kn.ctl or kn.bid or kn.nobuy or ref <= 0 then return nil, "不适用" end      -- nobuy：高价紫装只盯不买，也不买断
     if (spd or 0) < C.minSpd then return nil, "日销不够" end
     if #prices > C.maxListed then return nil, "在售太多" end
     local n, cost, rest = 0, 0, nil
@@ -3511,10 +3511,11 @@ function Pool.Judge(e, prices)
     else
         -- 蓝武的价值看一周的价格记录，不看此刻的同款：两把都挂得便宜是两次机会，不是"它就值这个价"；挂价也不跟着同款往上抬
         op.peer = "weak"
-        op.blueAuto = (kn.others or 0) >= (kn.careful and 3 or 2) and not kn.ctl
+        -- 高价紫装（电脑端标了 nobuy）：只提醒不买，预算够也不买（玩家 2026-12-11：「高价紫装盯住不买，我来定规则」）
+        op.blueAuto = (kn.others or 0) >= (kn.careful and 3 or 2) and not kn.ctl and not kn.nobuy
         op.ctlBuy = kn.ctl and true or nil                           -- 控价的货：收货线以下的买掉（有件数上限）
         op.reason = string.format("|cff0070dd%s（%s）|r 另 %d 件的中位价 %s，这件只有它的 %d%%%s", kn.recipe and "掉落配方" or kn.armor and "蓝色防具" or "蓝色武器", kn.blue, kn.others or 0, SilverText(kn.target), math.floor(low * 100 / kn.target + 0.5),
-            (not op.blueAuto and " · 可比的太少，只提醒") or (not kn.ctl and select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) and (" · " .. select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) .. "，只提醒")) or "")
+            (kn.nobuy and " · 高价紫装，只提醒不买") or (not op.blueAuto and " · 可比的太少，只提醒") or (not kn.ctl and select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) and (" · " .. select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) .. "，只提醒")) or "")
         op.tier = kn.tier or "C"
         op.epic, op.recipe, op.careful = kn.epic, kn.recipe, kn.careful
         if kn.bid then                                               -- 你定的收购价：算你亲手买的，不看开关、不占蓝装预算、不要求有同款可比
@@ -3552,7 +3553,7 @@ function Pool.BlueEntries()
                                       blue = "控价", line = ctl.bid, ctl = ctl }, best = 2, ilvl = r.ilvl or 0, blue = 1 }
         elseif r.snipe and (r.line or 0) > 0 and marks[r.item_id .. ":0"] ~= "no" then
             out[r.item_id] = { kn = { id = r.item_id, name = r.name, suffix = 0, target = r.ref, buy = r.line, best = 2, stars = 2,
-                                      blue = r.snipe .. "·" .. (r.tier or "C") .. "档", line = r.line, tier = r.tier or "C", armor = r.armor, epic = r.epic, careful = r.careful }, best = 2, ilvl = r.ilvl or 0, blue = 1, spd = r.spd }
+                                      blue = r.snipe .. "·" .. (r.tier or "C") .. "档", line = r.line, tier = r.tier or "C", armor = r.armor, epic = r.epic, careful = r.careful, nobuy = r.nobuy }, best = 2, ilvl = r.ilvl or 0, blue = 1, spd = r.spd }
         end
     end
     return out
