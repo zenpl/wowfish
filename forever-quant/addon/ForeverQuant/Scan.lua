@@ -1668,6 +1668,17 @@ do
         Say("取信：从停下的地方走回拍卖师。")
         return true
     end
+    -- 换了个角度才打开的：记住这个朝向，下次直接用。两条保险（2026-12-12 查出来回到拍卖师跟前越站越歪，最后背对着拍卖师）：
+    --   一、只有"按下去那一刻"确实偏了角度才记。以前看的是 W.scanOff，可它在按完半秒后就被换成"下一次要试的角度"了，
+    --       拍卖行窗口比这晚一点才弹出来，于是每一趟都当成"换了角度才打开"，把当时的朝向（在容差边上，差着十来度）记成新的基准，
+    --       一趟偏一点，几天下来从 257 度漂到了 48 度。
+    --   二、学到的朝向离录路线时的朝向超过 60 度就不记（旁边站着玩家、手上还选中着拍卖师时，背对着也打得开，那不是该学的）。
+    function W.Learned(base, f, anchor)
+        if (W.pressOff or 0) == 0 then return false end
+        if anchor and math.abs(Norm(f - anchor)) > math.rad(60) then return false end
+        base.f = f
+        return true
+    end
     function W.Ready()
         local c = W.Cfg()
         return c.path ~= nil and #c.path >= 2 and c.s ~= nil
@@ -1772,6 +1783,7 @@ do
         end
         local c = W.Cfg()
         c.path, c.s, c.c, c.amb, c.cal = pts, L.s, L.c, L.amb, cal
+        c.f0 = pts[1].f                                     -- 录的时候在拍卖师跟前的朝向：以后怎么学都不许离它太远（见 W.Learned）
         Say(string.format("录好了：%d 个点，全长 %.0f 码。%s", #pts, len,
             L.amb and "这条路几乎是直的，方向关系先按最像的来，走第一趟时会自己核对。" or "方向关系学到了。"))
         Say("试走：关掉信箱，站在这儿 /fq walk go 会走回拍卖师；在拍卖师跟前 /fq walk go 是完整一趟。没问题再 /fq walk on。")
@@ -2011,7 +2023,7 @@ do
             if cmd ~= -1 then W.Show(cmd) return end
             W.Show(0)                                                     -- 到位：松开，换成转身 + 按互动键
             W.state, W.tries, W.nextTry, W.scanOff, W.turnT = (W.state == "toMail") and "openMail" or "openAH", 0, now + 0.4, 0, nil
-            W.pWait, W.tradeSaid = 0, nil
+            W.pWait, W.tradeSaid, W.pressOff = 0, nil, 0
             return
         end
         if W.state == "openMail" or W.state == "openAH" then
@@ -2024,7 +2036,7 @@ do
             local base = W.pts[#W.pts]
             if open then
                 W.Show(0)
-                if W.scanOff ~= 0 then base.f = f end                    -- 换了个角度才打开的：记住这个朝向，下次直接用
+                W.Learned(base, f, (W.state == "openAH") and c.f0 or nil)  -- 信箱那头不设限：常是用鼠标点开的，录下的朝向本来就不一定对着信箱
                 if W.state == "openMail" then W.state, W.takeAt, W.took, W.quiet = "taking", now + 1.0, 0, now
                 else
                     Say(string.format("取信回来了：拿了 %d 封，用时 %d 秒。", W.took or 0, now - (W.startedAt or now)))
@@ -2072,6 +2084,7 @@ do
             end
             W.pWait = 0
             W.tries, W.sigOff = W.tries + 1, now + 0.5
+            W.pressOff = W.scanOff                                        -- 这一下是偏了多少角度按的
             W.Show(W.CMD.interact)
             return
         end
@@ -2119,6 +2132,12 @@ do
             c.every = math.max(5, tonumber(num)); Say("没有货要取、只有货款时，" .. c.every .. " 分钟去一趟（有货要取随时去）。")
         elseif sub == "cap" and tonumber(num) then
             c.cap = math.max(1, tonumber(num)); Say("取信一小时最多 " .. c.cap .. " 趟。")
+        elseif sub == "face" then                            -- 回到拍卖师跟前该朝哪：/fq walk face = 就用现在的朝向（先面朝拍卖师站好）；/fq walk face 257 = 直接给度数
+            if not W.Ready() then return Say("路线还没录。") end
+            local f = tonumber(num) and math.rad(tonumber(num)) or (GetPlayerFacing and GetPlayerFacing())
+            if not f then return Say("读不到朝向。") end
+            c.path[1].f, c.f0 = f, f
+            Say(string.format("取信：回到拍卖师跟前以后朝 %d 度站（以后学到的朝向离它超过 60 度的不算数）。", math.floor(math.deg(f) + 0.5)))
         elseif sub == "ah" or sub == "mail" or sub == "via" or sub == "clear" then
             Say("录路线换了做法：开着拍卖行 /fq walk rec，然后手动走到信箱打开它，就录好了。")
         else
@@ -2127,7 +2146,7 @@ do
             Say(W.Ready() and string.format("取信：路线已录（%d 个点，%.0f 码%s）；自动%s。现在等着取的货 %d 件 %.0f 金（%s）；最近一小时去了 %d 趟（上限 %d）。", #c.path, len,
                     c.amb and "，方向关系待第一趟核对" or "", c.on and "开" or "关", W.Pending(), select(2, W.Pending()), select(2, W.Due(c, GetTime())), W.TripsLastHour(GetTime()), c.cap or W.CFG.cap)
                 or "取信：路线|cffff6060还没录|r。")
-            Say("用法：/fq walk rec（开着拍卖行执行，然后走到信箱打开它） · go（走一趟试试） · stop · on | off · every 分钟数 · cap 每小时趟数")
+            Say("用法：/fq walk rec（开着拍卖行执行，然后走到信箱打开它） · go（走一趟试试） · stop · on | off · every 分钟数 · cap 每小时趟数 · face（面朝拍卖师站好后执行：记住回来该朝哪）")
         end
     end
 end

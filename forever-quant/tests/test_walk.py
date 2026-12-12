@@ -90,9 +90,13 @@ class World:
                 elif self.W.state == "openAH":
                     if g.SOFT == "player":              # 面前是玩家：按下去开的是交易窗口
                         g.TRADEOPEN = True
+                    elif getattr(self, "ah_delay", 0):   # 拍卖行窗口晚一点才弹出来（真实情况：按键、服务器来回要大半秒）
+                        self.ah_at = g.NOW + self.ah_delay
                     else:
                         g.AHOPEN = True
             self.held = new
+        if getattr(self, "ah_at", None) and g.NOW >= self.ah_at:
+            self.ah_at, g.AHOPEN = None, True
         turn = {2: 1, 4: 1, 3: -1, 5: -1}.get(self.held, 0) * (-1 if self.keyflip else 1)
         if getattr(self, "noturn", False):
             turn = 0
@@ -373,6 +377,38 @@ class WalkTest(unittest.TestCase):
         self.assertEqual(w.W.state, "idle")
         self.assertEqual(w.taps, 9)
         self.assertIn("没打开信箱", w.said()[-1])
+
+    def test_facing_at_auctioneer_does_not_drift(self):
+        # 2026-12-12：拍卖行窗口比色块晚弹出来，每一趟都把"当时的朝向"错记成基准，几天下来人背对着拍卖师站。
+        w = World()
+        w.ah_delay = 0.8
+        c = w.record(BEND, start_f=math.radians(200), end_f=None)
+        f0 = c.path[1].f
+        for _ in range(12):
+            w.g.AHOPEN = True
+            self.assertTrue(w.W.Begin(True) is True)
+            w.run(120)
+            self.assertEqual(w.W.state, "idle")
+            self.assertTrue(w.g.AHOPEN)
+        self.assertAlmostEqual(c.path[1].f, f0, places=6)
+        d = (w.g.PF - f0 + math.pi) % (2 * math.pi) - math.pi
+        self.assertLess(abs(math.degrees(d)), 25)
+
+    def test_learned_facing_is_bounded_by_recorded_one(self):
+        w = World()
+        c = w.record(BEND, start_f=math.radians(200), end_f=None)
+        base = c.path[1]
+        w.W.pressOff = 0
+        self.assertFalse(w.W.Learned(base, math.radians(230), c.f0))          # 没偏角度就打开的：不学
+        w.W.pressOff = math.radians(40)
+        self.assertTrue(w.W.Learned(base, math.radians(240), c.f0))           # 偏了 40 度才打开：学
+        self.assertAlmostEqual(math.degrees(base.f), 240, places=3)
+        self.assertFalse(w.W.Learned(base, math.radians(40), c.f0))           # 离录的朝向 160 度：不学
+        self.assertAlmostEqual(math.degrees(base.f), 240, places=3)
+        w.g.AHOPEN = True
+        w.W.Slash("face 257")
+        self.assertAlmostEqual(math.degrees(c.path[1].f), 257, places=3)
+        self.assertAlmostEqual(math.degrees(c.f0), 257, places=3)
 
     def test_player_in_front_is_not_pressed(self):
         """回到拍卖师跟前，面前对准的是玩家：不按互动键（按了就是交易）；他走开后再按，拍卖行照常打开。"""
