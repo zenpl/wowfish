@@ -1,11 +1,39 @@
 """把建议写成插件能读的 Lua 文件。"""
 import hashlib
 import json
+import os
+import shutil
 from pathlib import Path
 
 from .config import ROOT
 
 OUT = ROOT / "addon" / "ForeverQuantData" / "Recommendations.lua"
+
+
+def _sync_installed(path):
+    """Windows 上插件是复制安装的，把刚导出的推荐同步到游戏目录。
+
+    Linux/macOS 的安装脚本用符号链接，源文件和游戏目录里的文件本来就是同一个；
+    这里用 samefile 判断后直接跳过。显式传入临时 path 的测试不受影响。
+    """
+    src = Path(path)
+    try:
+        if src.resolve() != OUT.resolve():
+            return
+        from . import config
+        cfg = config.load()
+        dst = Path(os.path.expanduser(cfg["addon"]["addons_dir"])) / "ForeverQuantData" / "Recommendations.lua"
+        if not dst.is_file() or os.path.samefile(src, dst):
+            return
+        tmp = dst.with_name(dst.name + ".tmp")
+        shutil.copyfile(src, tmp)
+        try:
+            os.replace(tmp, dst)
+        except OSError:              # 某些网络盘不允许替换已存在文件，退回覆盖写
+            tmp.unlink(missing_ok=True)
+            shutil.copyfile(src, dst)
+    except Exception as e:
+        print(f"警告：推荐已写入 {src}，但同步到游戏插件目录失败：{e}")
 
 
 def lua_str(s):
@@ -42,6 +70,7 @@ def patch_watch(watch, ah_cut, path=OUT, now=None):
         i = txt.rstrip().rfind("}")
         txt = txt[:i] + new + "\n}\n"
     p.write_text(txt, encoding="utf-8")
+    _sync_installed(p)
     return p
 
 
@@ -126,6 +155,7 @@ def patch_wave(wave, path=OUT):
         i = txt.rstrip().rfind("}")
         txt = txt[:i] + new + "\n}\n"
     p.write_text(txt, encoding="utf-8")
+    _sync_installed(p)
     return p
 
 
@@ -250,4 +280,5 @@ def export(orders, names, market, generated_at, prices_at, path=OUT, recipes=Non
         lines.append("    prices = { " + ", ".join(f"[{i}] = {p}" for i, p in sorted(prices.items())) + " },")
     lines += blue_lines(blue) + tod_lines(tod) + wave_lines(wave) + rule_lines(rule) + de_lines(de) + watch_lines(watch, generated_at) + ["}", ""]
     Path(path).write_text("\n".join(lines), encoding="utf-8")
+    _sync_installed(path)
     return path

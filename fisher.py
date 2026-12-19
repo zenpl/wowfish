@@ -24,7 +24,8 @@ import time
 
 import numpy as np
 MAC = sys.platform == "darwin"
-if not MAC:                     # Linux：X11 发按键、读窗口；macOS 的实现在 mac_backend.py，本文件末尾会换上
+WIN = sys.platform == "win32"
+if not MAC and not WIN:         # Linux：X11 发按键、读窗口；macOS/Windows 在本文件末尾会换上
     from Xlib import X, XK, display
     from Xlib.ext import xtest
 
@@ -181,11 +182,24 @@ class Keyboard:
             return True
         return self.active_title().strip().lower() in TITLE_HINTS
 
-    def tap(self, key):
+    def _keycode(self, key):
         sym = XK.string_to_keysym(key)
         if sym == 0:
             sys.exit(f"不认识的按键名: {key}（用 X11 keysym 名，如 F9、1、e、equal）")
-        code = self.d.keysym_to_keycode(sym)
+        return self.d.keysym_to_keycode(sym)
+
+    def key_down(self, key):
+        code = self._keycode(key)
+        xtest.fake_input(self.d, X.KeyPress, code)
+        self.d.sync()
+
+    def key_up(self, key):
+        code = self._keycode(key)
+        xtest.fake_input(self.d, X.KeyRelease, code)
+        self.d.sync()
+
+    def tap(self, key):
+        code = self._keycode(key)
         xtest.fake_input(self.d, X.KeyPress, code)
         self.d.sync()
         time.sleep(random.uniform(0.05, 0.13))
@@ -193,7 +207,9 @@ class Keyboard:
         self.d.sync()
 
 
-if MAC:                         # macOS：声音、按键、前台判断换成 Quartz / BlackHole 的实现（接口相同）
+if WIN:                         # Windows 交易端：只复用日志/按键接口，不导入 X11；音频钓鱼不会在 Windows 上启动
+    from windows_backend import Keyboard
+elif MAC:                       # macOS：声音、按键、前台判断换成 Quartz / BlackHole 的实现（接口相同）
     from mac_backend import AudioMeter, Keyboard, default_sink_name  # noqa: F811,E402
 
 
@@ -267,6 +283,8 @@ def wait_bite(meter, kb, args, should_stop=None):
 
 
 def main():
+    if WIN:
+        sys.exit("Windows 版未移植听声钓鱼。请运行 agent.py 使用交易功能（行情分析 / 扫货 / 买入 / 上架）。")
     ap = argparse.ArgumentParser(description="WoW 钓鱼助手（听声版）")
     ap.add_argument("--cast-key", default="0", help="钓鱼技能的按键 (默认 0)")
     ap.add_argument("--interact-key", default="F10", help="'与目标互动'的按键 (默认 F10)")

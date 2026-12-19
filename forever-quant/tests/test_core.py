@@ -47,6 +47,22 @@ class TestParse(unittest.TestCase):
         with self.assertRaises(ValueError):
             collector.parse_pricetable("<html>nope</html>")
 
+    def test_pricetable_extra_columns(self):
+        # AHledger 在原来的 9 列后追加了新列；旧版 9 列和当前 11 列都必须能读。
+        txt = ("AHL1|forever/normal/horde/us|1797691544|3\n"
+               "118:5:5:1201:6:10:1:67:7465\n"
+               "37:6995:6900:13:7025:856:100:10101:56:6971:6900\n"
+               "too:short:row\n")
+        market, t, rows = collector.parse_pricetable(txt)
+        self.assertEqual(market, "forever.normal.horde.us")
+        self.assertEqual(t, 1797691544)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["item_id"], 118)
+        self.assertAlmostEqual(rows[0]["sold_per_day"], 746.5)
+        self.assertEqual((rows[1]["item_id"], rows[1]["median"], rows[1]["min_buyout"], rows[1]["quantity"]),
+                         (37, 6995, 6900, 13))
+        self.assertAlmostEqual(rows[1]["sold_per_day"], 5.6)
+
 
 class TestFlip(unittest.TestCase):
     def test_basic(self):

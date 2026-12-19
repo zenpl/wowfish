@@ -25,6 +25,7 @@ import fisher
 import vision
 
 KEYS = ["F8", "F7", "F6", "F5", "F11", "F12", "F9"]     # 和插件里的 DE_KEYS 顺序一致
+FISHING_SUPPORTED = sys.platform != "win32"             # Windows 版只移植交易；听声钓鱼不在 Windows 上运行
 log = fisher.log
 
 
@@ -65,7 +66,7 @@ def read_screen():
 
 class Walker:
     """去信箱取信的那段路：插件算好该往哪走，用色块说"按住哪个键"，这里只管按住 / 松开。
-    色块一灭、窗口一失焦，立刻全部松开。只在 Linux 上做（要能分开发按下和松开）。"""
+    色块一灭、窗口一失焦，立刻全部松开。Linux 用 XTEST，Windows 用 SendInput，都走 Keyboard 的按下/松开接口；macOS 不做。"""
     # 方向键：这个号的 A / D 是横移，转身是左右方向键（2026-11-19 实测 + 玩家确认）
     HOLD = {1: ("Up",), 2: ("Left",), 3: ("Right",), 4: ("Up", "Left"), 5: ("Up", "Right")}
     MAX_SEC = 240                                 # 插件自己 3 分钟就会停；这里再留一道，免得色块卡住时一直按着
@@ -74,11 +75,10 @@ class Walker:
         self.kb, self.interact, self.down, self.last, self.since, self.locked = kb, interact_key, set(), 0, None, False
 
     def _send(self, key, press):
-        from Xlib import X, XK
-        from Xlib.ext import xtest
-        d = self.kb.d
-        xtest.fake_input(d, X.KeyPress if press else X.KeyRelease, d.keysym_to_keycode(XK.string_to_keysym(key)))
-        d.sync()
+        if press:
+            self.kb.key_down(key)
+        else:
+            self.kb.key_up(key)
 
     def release_all(self):
         for k in list(self.down):
@@ -161,7 +161,12 @@ class Analysis:
             return
         self.next_try = time.time() + 30
         out = open(self.log_path, "a", encoding="utf-8")
-        self.proc = subprocess.Popen([sys.executable, "-u", "-m", "quant", "auto"], cwd=self.dir, stdout=out, stderr=subprocess.STDOUT)
+        env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+        try:
+            self.proc = subprocess.Popen([sys.executable, "-u", "-m", "quant", "auto"], cwd=self.dir,
+                                         stdout=out, stderr=subprocess.STDOUT, env=env)
+        finally:
+            out.close()                              # 子进程已继承写端；父进程不用一直握着
         log(f"行情分析已启动（输出在 {self.log_path}）")
 
     def stop(self):
@@ -251,6 +256,7 @@ def main():
     ap.add_argument("--interact-key", default="F10", help="'与目标互动'的按键 (默认 F10)")
     ap.add_argument("--de-interval", type=float, default=4.6, help="自动分解两次按键的平均间隔秒数 (默认 4.6)")
     ap.add_argument("--no-analysis", action="store_true", help="不启动行情分析")
+    ap.add_argument("--no-fishing", action="store_true", help="不处理钓鱼信号（Windows 默认）")
     ap.add_argument("--ratio", type=float, default=3.0)
     mac = sys.platform == "darwin"      # macOS 经 BlackHole 采到的音量量纲小得多；60/300 是独立钓鱼脚本在真机上校出来的
     ap.add_argument("--min-rms", type=float, default=60 if mac else 700)
@@ -267,14 +273,20 @@ def main():
     fisher.LOG_FILE.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} 启动 =====\n")
 
     kb = fisher.Keyboard()
-    fishing = Fishing(kb, args)
+    fishing_enabled = FISHING_SUPPORTED and not args.no_fishing
+    fishing = Fishing(kb, args) if fishing_enabled else None
     walker = Walker(kb, args.interact_key)
     analysis = Analysis(not args.no_analysis)
     if sys.platform != "darwin" and os.path.isdir(analysis.dir):
-        # 像素通道：插件把扫到的行情画成数据条，这里读走，不用等重载界面。单独一个线程，游戏不在前台也照读
+        # 像素通道：插件把扫到的行情画成数据条，这里读走，不用等重载界面。单独一个线程。
+        # Linux 直接读 X11 窗口内容；Windows 只在魔兽处于前台时用 GDI 截屏（见 wire.Reader.grab）。
         import wire
         wire.Reader(os.path.join(analysis.dir, "data", "wire"), log).start()
-    log("agent 已启动：钓鱼 / 分解 / 买入 / 上架都由游戏里的开关控制。Ctrl+C 退出。")
+    log("agent 已启动：分解 / 买入 / 上架 / 走路 / 行情分析已就绪。Ctrl+C 退出。")
+    if sys.platform == "win32":
+        log("Windows 交易端：未移植听声钓鱼，游戏里请勿开启「自动钓鱼」。")
+    elif not fishing_enabled:
+        log("已加 --no-fishing：忽略游戏里的钓鱼请求。")
     de_active, de_presses, fast_total, fish_on, fish_block_said = False, 0, 0, False, None
     try:
         while True:
@@ -330,8 +342,8 @@ def main():
                 de_active = False
                 log(f"分解信号消失，停止。这一轮按了 {de_presses} 次")
 
-            # 3) 钓鱼
-            if scr["fish"]:
+            # 3) 钓鱼（Windows 交易端不处理；Linux/macOS 保留原功能）
+            if fishing_enabled and scr["fish"]:
                 if not fish_on:
                     fish_on, fish_block_said = True, None
                     fishing.begin()
@@ -353,13 +365,13 @@ def main():
             time.sleep(0.1)
     except KeyboardInterrupt:
         print()
-        if fish_on:
+        if fish_on and fishing:
             fishing.end("手动退出")
         log("已退出")
     finally:
         walker.release_all()
         analysis.stop()
-        if fishing.meter:
+        if fishing and fishing.meter:
             fishing.meter.close()
 
 

@@ -50,14 +50,17 @@ def _note_rate(headers, now):
         pass
 
 
-def _get(cfg, path, etag=None, sleep=time.sleep, clock=time.time):
+def _get(cfg, path, etag=None, sleep=time.sleep, clock=time.time, retries=3):
     """行情站一分钟只给 30 次（回应头 x-ratelimit-*）。2026-12-11 查出来：蓝装名单一次要拉六百多种，以前不看限额连着拉，
-    第 25 次以后全被拒（429），被拒的又被悄悄跳过，结果名单只剩两成。现在：限额快用完就等到重新计；被拒了等一轮再试，最多两次。"""
+    第 25 次以后全被拒（429），被拒的又被悄悄跳过，结果名单只剩两成。现在：限额快用完就等到重新计；被拒了等一轮再试，最多两次。
+
+    Windows 这台机器到 AHledger 的连接偶尔会卡过 30 秒；连接超时/中断也短暂重试，一次失败不应让整轮分析作废。
+    sleep/clock 可注入，沿用上游限额测试的用法。"""
     req = urllib.request.Request(cfg["api"]["base"] + path,
                                  headers={"User-Agent": cfg["api"]["user_agent"]})
     if etag:
         req.add_header("If-None-Match", etag)
-    for attempt in range(3):
+    for attempt in range(retries):
         now = clock()
         if _RATE["left"] is not None and _RATE["left"] <= 1 and now < _RATE["until"]:
             sleep(min(_RATE["until"] - now, 65) + 1)
@@ -69,14 +72,24 @@ def _get(cfg, path, etag=None, sleep=time.sleep, clock=time.time):
         except urllib.error.HTTPError as e:
             if e.code == 304:
                 return 304, None, etag
-            if e.code != 429 or attempt == 2:
+            if attempt + 1 >= retries:
                 raise
-            try:
-                wait = float(e.headers.get("Retry-After") or e.headers.get("x-ratelimit-reset") or 60)
-            except (TypeError, ValueError):
-                wait = 60
-            sleep(min(wait, 65) + 1)
-            _RATE["left"] = None
+            if e.code == 429:
+                try:
+                    wait = float(e.headers.get("Retry-After") or e.headers.get("x-ratelimit-reset") or 60)
+                except (TypeError, ValueError):
+                    wait = 60
+                sleep(min(wait, 65) + 1)
+                _RATE["left"] = None
+            elif e.code in (500, 502, 503, 504):
+                sleep(1.5 * (attempt + 1))
+            else:
+                raise                                # 鉴权/404 等配置错误不重试
+        except (TimeoutError, urllib.error.URLError, ConnectionError):
+            # 这台机器到 AHledger 的连接偶尔会卡过 30 秒；一次失败不应让整轮行情分析作废。
+            if attempt + 1 >= retries:
+                raise
+            sleep(1.5 * (attempt + 1))
 
 
 def collect(cfg, db, force=False, now=None):

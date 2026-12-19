@@ -10,6 +10,10 @@
 > **风险自负。** 自动按键违反暴雪的用户协议，账号可能被封。这套东西没有做、也不会做任何躲避检测的处理。
 > 它只在游戏窗口处于前台时发按键，只操作游戏内金币，不涉及现实货币交易。
 
+## Windows 交易端
+
+Windows 版已基于最新 `main` 移植交易相关部分：ForeverQuant + ForeverQuantData 双插件安装、前台窗口判断、屏幕信号与像素通道识别、按键与按住/松开（含新版取信走路）、行情分析。**Windows 不包含听声钓鱼**，`agent.py` 在 Windows 上会禁用钓鱼分支。安装、启动、完整性权限和游戏内步骤见 [README-Windows.md](README-Windows.md)。Windows 一键安装用 `install.ps1` / `install.cmd`，启动用 `agent.cmd`。
+
 ## 安装（Linux / macOS）
 
 ```bash

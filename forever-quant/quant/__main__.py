@@ -14,6 +14,7 @@
 """
 import argparse
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -743,13 +744,33 @@ def cmd_install(cfg, db, a):
     addons = Path(os.path.expanduser(cfg["addon"]["addons_dir"]))
     if not addons.is_dir():
         sys.exit(f"找不到插件目录: {addons}")
+    # ForeverQuantData 是本机生成的行情/规则，仓库里只带示例；第一次安装先复制一份占位。
+    data_src = config.ROOT / "addon" / "ForeverQuantData"
+    data_default = data_src / "Recommendations.default.lua"
+    data_rec = data_src / "Recommendations.lua"
+    if not data_rec.exists() and data_default.exists():
+        shutil.copyfile(data_default, data_rec)
     for name in ("ForeverQuant", "ForeverQuantData"):        # 程序、本机数据各一个插件
         src, dst = config.ROOT / "addon" / name, addons / name
-        if dst.is_symlink() or dst.exists():
+        if sys.platform == "win32":
+            # Windows 普通用户默认不能建符号链接，游戏目录也常和仓库不在同一个盘。
+            # 复制安装；export_lua 每次写 Recommendations.lua 后会同步到游戏目录。
+            dst.mkdir(parents=True, exist_ok=True)
+            if name == "ForeverQuant":
+                # 2026-12 上游把推荐数据拆成 ForeverQuantData；旧版放在这里的文件已不再属于本插件。
+                for legacy in ("Recommendations.lua", "Recommendations.default.lua"):
+                    old = dst / legacy
+                    if old.is_file():
+                        old.unlink()
+            for item in src.iterdir():
+                if item.is_file() and item.suffix.lower() in (".lua", ".toc"):
+                    shutil.copyfile(item, dst / item.name)
+            print(f"已复制 {dst} <- {src}")
+        elif dst.is_symlink() or dst.exists():
             print(f"已存在: {dst}")
-            continue
-        dst.symlink_to(src, target_is_directory=True)
-        print(f"已链接 {dst} -> {src}")
+        else:
+            dst.symlink_to(src, target_is_directory=True)
+            print(f"已链接 {dst} -> {src}")
 
 
 def cmd_poolpack(cfg, db, a):

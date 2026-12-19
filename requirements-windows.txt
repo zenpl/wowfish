@@ -1,0 +1,2 @@
+# Windows 交易端：窗口/按键/截屏用标准库 ctypes，行情计算需要 numpy。
+numpy>=1.26

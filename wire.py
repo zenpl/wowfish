@@ -16,6 +16,7 @@
 布局常数必须和插件 Scan.lua 里 WIRE 段的一致。
 """
 import os
+import sys
 import threading
 import time
 import zlib
@@ -273,7 +274,22 @@ class Reader(threading.Thread):
         os.makedirs(inbox, exist_ok=True)
 
     def grab(self):
-        """游戏窗口左上角一块，HxWx3。找不到窗口返回 None。直接读窗口内容，窗口不在前台也能读。"""
+        """游戏窗口左上角一块，HxWx3。找不到窗口返回 None。
+        Linux 直接读窗口内容，不在前台也能读；Windows 用 GDI 截桌面，只在魔兽位于前台时读。"""
+        if sys.platform == "win32":
+            # Windows 没有 X11 的窗口离屏读取：GDI 截的是桌面合成结果，所以只在魔兽位于前台
+            # （没有被别的窗口盖住）时读。插件会循环重播同一帧，偶发漏一帧不要紧。
+            try:
+                import windows_backend as wb
+                if not wb.Keyboard().wow_focused():
+                    return None
+                x, y, cw, ch = wb.win_rect()
+                w, h = min(self.region[0], cw), min(self.region[1], ch)
+                if w <= 0 or h <= 0:
+                    return None
+                return wb.grab(x, y, w, h).astype(np.uint8)
+            except Exception:
+                return None
         from Xlib import X, display
         if not getattr(self, "d", None):
             self.d = display.Display()
@@ -339,7 +355,7 @@ class Reader(threading.Thread):
             try:
                 img = self.grab()
                 if img is None:
-                    time.sleep(3)
+                    time.sleep(0.5 if sys.platform == "win32" else 3)
                     continue
                 msg = self.step(img)
                 if msg is not None:

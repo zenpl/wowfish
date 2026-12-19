@@ -1,32 +1,40 @@
-"""小地图读图：截取小地图、提取水域掩码。约定小地图已设为随角色旋转（上=面朝方向）。"""
+"""窗口截图和小地图像素判断。
+
+Linux 用 X11，macOS 用 Quartz，Windows 用 windows_backend（GDI + ctypes）。
+电脑端交易信号只用到 win_rect / grab / solid_block；小地图函数保留给原版。
+"""
 import sys
 
 import numpy as np
 
 MAC = sys.platform == "darwin"
-if not MAC:
+WIN = sys.platform == "win32"
+if WIN:
+    from windows_backend import grab, win_rect
+elif not MAC:
     from Xlib import X, display
     d = display.Display(); root = d.screen().root
 # 小地图圆心相对游戏窗口右上角的偏移，以及可用半径（像素）
 MM_DX, MM_Y, MM_R = 118, 173, 78
 
-def wow_window():
-    for wid in root.get_full_property(d.intern_atom('_NET_CLIENT_LIST'), X.AnyPropertyType).value:
-        w = d.create_resource_object('window', wid)
-        n = w.get_full_property(d.intern_atom('_NET_WM_NAME'), X.AnyPropertyType)
-        t = n.value.decode('utf8', 'replace') if n else ''
-        if t.strip().lower() in ('world of warcraft', '魔兽世界', '魔獸世界'):
-            return w
-    raise SystemExit('没找到魔兽窗口')
+if not MAC and not WIN:
+    def wow_window():
+        for wid in root.get_full_property(d.intern_atom('_NET_CLIENT_LIST'), X.AnyPropertyType).value:
+            w = d.create_resource_object('window', wid)
+            n = w.get_full_property(d.intern_atom('_NET_WM_NAME'), X.AnyPropertyType)
+            t = n.value.decode('utf8', 'replace') if n else ''
+            if t.strip().lower() in ('world of warcraft', '魔兽世界', '魔獸世界'):
+                return w
+        raise SystemExit('没找到魔兽窗口')
 
-def win_rect():
-    w = wow_window(); g = w.get_geometry(); t = w.translate_coords(root, 0, 0)
-    return -t.x, -t.y, g.width, g.height
+    def win_rect():
+        w = wow_window(); g = w.get_geometry(); t = w.translate_coords(root, 0, 0)
+        return -t.x, -t.y, g.width, g.height
 
-def grab(x, y, w, h):
-    raw = root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff)
-    a = np.frombuffer(raw.data, dtype=np.uint8).reshape(h, w, 4)
-    return a[:, :, 2::-1].astype(np.int16)  # RGB
+    def grab(x, y, w, h):
+        raw = root.get_image(x, y, w, h, X.ZPixmap, 0xffffffff)
+        a = np.frombuffer(raw.data, dtype=np.uint8).reshape(h, w, 4)
+        return a[:, :, 2::-1].astype(np.int16)  # RGB
 
 if MAC:                         # macOS：找窗口和截图换成 Quartz 的实现（接口相同）
     from mac_backend import grab, win_rect  # noqa: F811,E402

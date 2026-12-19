@@ -1,0 +1,107 @@
+# wowfish Windows 交易端
+
+这份移植基于上游 `main`（2026-12-12，`bef9fe2`）的 Windows 11 x64 版本，运行 wowfish 的**交易相关功能**：
+
+- 游戏内两个插件：
+  - **ForeverQuant**：拍卖行扫描、绿装/蓝装/分解/大宗/配方面板、账本、自动扫货/买入/上架、取信走路等程序逻辑。
+  - **ForeverQuantData**：只放电脑端按本机市场生成的 `Recommendations.lua`；上游在 2026-12 把它从 ForeverQuant 拆了出来。
+- 电脑端 `agent.py`：读取插件画在游戏客户区左上角的色块和像素通道数据条；只在魔兽窗口位于前台时发按键（普通动作、按住方向键走路、松开等）；后台运行 `quant auto` 做行情分析并写回插件。
+- Windows 后端 `windows_backend.py`：用 Win32 API 找窗口、GDI 截屏、`SendInput` 发送键盘扫描码和松开事件；`wire.py` 的像素通道在 Windows 上也走这套截屏。只依赖标准库 `ctypes` 和 `numpy`，不需要 X11 或 pywin32。
+
+**不包含听声钓鱼。** Windows 上 `agent.py` 不加载音频设备、不会抛竿，`fisher.py` 的钓鱼入口也会拒绝运行。游戏里的「自动钓鱼」请保持关闭。macOS 的独立钓鱼脚本 `mac/` 也没有移植。上游新增的**取信走路**和**像素通道**已移植：走路用按住/松开方向键的 `key_down` / `key_up` 实现；像素通道只在魔兽处于前台时读，因为 Windows 的 GDI 截屏会包含盖在游戏上的其他窗口。
+
+## 这台机器的安装位置
+
+- 项目：`C:\Users\Administrator\Documents\deepseek-harness\default-workspace\wowfish`
+- 游戏：`H:\网络游戏\魔兽世界无限\World of Warcraft\_forever_`
+- 两个插件会被复制到 `Interface\AddOns\ForeverQuant` 和 `Interface\AddOns\ForeverQuantData`
+- 本机配置写在 `forever-quant\local.toml`（不进仓库），记录 AddOns 路径
+- Git：本仓库的 `windows-port` 分支 = 上游 `origin/main` + 提交 `Port trading agent and addon install to Windows`；便携 Git 在 `wowfish-port\tools\mingit\cmd\git.exe`（不在项目仓库内）
+
+## 安装/更新
+
+需要 Python 3.11 以上。当前机器已创建 `.venv`，不需要重复安装；换机器、上游更新后或重装时在 PowerShell 里执行：
+
+```powershell
+cd C:\Users\Administrator\Documents\deepseek-harness\default-workspace\wowfish
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -WowAddons "H:\网络游戏\魔兽世界无限\World of Warcraft\_forever_\Interface\AddOns"
+```
+
+也可以双击 `install.cmd`。脚本会：
+
+1. 找 Python 3.11+，复用或创建 `.venv`，安装 `requirements-windows.txt`（`numpy`）。
+2. 自动从注册表/常见目录找 `Interface\AddOns`；也可以像上面一样用 `-WowAddons` 明确指定。
+3. 复制 **ForeverQuant**（`ForeverQuant.toc`、`Scan.lua`、`Core.lua`）和 **ForeverQuantData**（`ForeverQuantData.toc`、`Recommendations.lua`）两个插件；如果 `ForeverQuantData\Recommendations.lua` 还没有，就用 `Recommendations.default.lua` 生成占位。
+4. 清理旧版（本移植 rebase 前）留在 `AddOns\ForeverQuant` 里的 `Recommendations*.lua`，避免被新版误加载。
+5. 写 `forever-quant\local.toml`，创建 `logs`、`forever-quant\data`。不会创建 Windows 服务/计划任务，也不会启动游戏。
+
+机器上如果只是临时有 Python，可以加 `-Python "C:\...\python.exe"`；设置 `WOWFISH_PYTHON` 环境变量也一样。更上游的仓库更新后，本项目使用 Git rebase 保持移植提交在最新 `origin/main` 之上。
+
+## 启动电脑端
+
+在 PowerShell 里前台运行，按 `Ctrl+C` 退出：
+
+```powershell
+cd C:\Users\Administrator\Documents\deepseek-harness\default-workspace\wowfish
+.\agent.cmd
+```
+
+`agent.cmd` 会调用 `agent.ps1`：从 `.venv\pyvenv.cfg` 找到创建虚拟环境的基础 Python，用基础解释器加载 `.venv` 里安装的包来运行 `agent.py`。**不要在这个工作区里直接用 `.venv\Scripts\python.exe agent.py` 作为常驻启动方式**：DSH 工作区文件带 Low 完整性标签，`.venv` 里的 `python.exe` 从高权限终端启动也可能被降到 Medium；而你的 WoW 由 Battle.net 以 High 运行，Windows 的 UIPI 会把低完整性进程的 `SendInput` 静默丢掉，表现就是日志显示“已按”但游戏面板一直“没连上”。`agent.ps1` 避免了这个问题。
+
+如果游戏是以管理员身份启动的，请也从同等级（管理员/高完整性）的终端运行 `agent.cmd`；普通权限进程同样不能向高权限游戏注入按键。同一桌面会话内必需，锁屏/断开 RDP 时不会工作。
+
+常用参数：`--no-analysis` 只发按键、不跑行情分析；`--de-interval 4.6` 调自动分解按键间隔；`--no-fishing` 在 Linux/macOS 上关闭钓鱼（Windows 始终关闭）。日志在 `logs\agent-YYYYMMDD.log`，行情分析子进程输出在 `logs\analysis.log`。
+
+Windows 上 agent 只会在 `GetForegroundWindow()` 属于 `Wow.exe` / `WowClassic.exe` 时才截屏用 `SendInput`，不会因为浏览器标题里出现 "World of Warcraft" 而把按键发到别的程序。`tap` 在键盘按下前再检查一次前台；走路按住键时一旦失焦，`Walker` 会立刻发松开并释放全部按键，回来还会补点方向键防止游戏漏掉松开事件。
+
+## 游戏内一次性设置
+
+1. **首次安装或更新后必须完整重登一次**（退出角色回登录界面或重启客户端），不是只 `/reload`：新增的 ForeverQuantData 属于新插件，客户端只在登录时扫描新插件。之后改动行情数据才可以用 `/reload` 或面板「载入结果」。重登后输入 `/fq` 打开 ForeverQuant 面板。
+2. 插件登录时会自动占用 F5–F9、F11、F12 里空闲的键作为「动作键」（买入/上架/心跳/分解），不要把这些键绑给别的宏。没有空闲键时，在游戏按键设置里手动为一个空闲键绑定 `ForeverQuantActionButton` 或按面板提示处理。
+3. 只做买卖的话，不需要配置听声钓鱼的 `/console SoftTargetInteract`、钓鱼按键、自动拾取或音乐环境音。**若要用上游新版「去取信/自动取信走路」**：聊天框执行 `/console SoftTargetInteract 3`，按键设置里把「与目标互动」绑到 `F10`，方向键保持默认的 `Up / Left / Right` 控制前进和转向；站在拍卖师跟前开着拍卖行执行 `/fq walk rec`，按上游步骤手动走到信箱并打开它录路线。不打算用走路就不用开 `/fq walk on`。
+4. 打开拍卖行，点面板里的「扫描整个拍卖行」。扫完按 `/reload` 存档一次；电脑端会检测到新扫描，自动拉 AHledger 行情、分析并把结果写回 **ForeverQuantData\Recommendations.lua**，同时同步到游戏的 `AddOns\ForeverQuantData`。再在游戏里 `/reload` 或点「载入结果」看结果。新版扫描完成时还会通过像素通道把行情直接送到电脑端，无需等重载。
+5. 面板标题显示「电脑端程序：已连上」说明插件和 agent 的心跳/信号已通（大约每分钟一次）。没有连上时先确认 agent 在跑、游戏窗口在前台、进程完整性不低、两个插件都已加载。
+6. 自动开关按需开启：**自动扫货 → 自动买入 → 自动上架**，以及新版可能有的大宗/蓝装等自动功能。它们在游戏里控制，Windows agent 只按插件亮出的信号键；不会修改游戏内存或绕开游戏规则。
+
+## 风险与注意
+
+- 上游 README 的提醒仍然适用：自动按键违反暴雪用户协议，账号有被封风险。本项目没有做躲避检测。
+- **自动买入/自动上架会用真实金币。** 先用「标注」和手动交易确认建议靠谱，再考虑开启自动买入。单笔价格核对、金币不足跳过等保险在插件里；没有总花费上限。上游新版的自动取信/走路/大宗/蓝装功能也可能真实操作角色或金币，不熟悉就先别开；本次移植验证没有开启任何自动买入、上架、取信或走路开关，也没有进行任何交易。
+- Windows 上行情默认读 `forever-quant\config.toml` 的 `[market] id = "forever.normal.horde.us"`。它按上游作者的一个服务器调校；这台客户端当前的角色阵营是 Horde，但你的服务器/区域若不同，请先改 `[market] id`（以及 `[capital] total`、`max_per_trade` 等），再重跑分析，否则建议可能来自错误的市场。
+- Windows 版不改动游戏内 Lua 的规则/界面；上游更新后重新运行 `install.ps1` 覆盖两个插件。不要把 `ForeverQuantData\Recommendations.lua` 或 `forever-quant\data\` 发给别人，那是本机账号/市场数据。
+- 不要开启「自动钓鱼」；Windows 上没有音频后端，它不会替你钓鱼，也请勿把其它平台的听声脚本套过来。
+
+## 诊断与手工命令
+
+在项目目录、`forever-quant` 子目录下运行（手工分析/测试可以用 `.venv` 里的 Python；只有常驻发按键的 agent 需要注意上面的完整性级别）：
+
+```powershell
+..\.venv\Scripts\python.exe -m quant collect       # 只拉一次行情
+..\.venv\Scripts\python.exe -m quant gear          # 用最新游戏内扫描重算并写回插件
+..\.venv\Scripts\python.exe -m quant run           # 拉行情 + 生成常规建议（会写 Recommendations.lua）
+..\.venv\Scripts\python.exe -m quant tod            # 各时段价格
+..\.venv\Scripts\python.exe -m quant blue           # 蓝色武器进货线
+..\.venv\Scripts\python.exe -m quant auto           # 单独跑自动分析（平时由 agent 带起）
+..\.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+上游 Lua 对照测试需要 `lupa`，像素通道测试需要 `pillow`；运行时代码不需要它们。本机 `.venv` 已为全套 217 项测试装了 `lupa` 和 `pillow`。
+
+`agent.py` 启动后如果游戏还没登录，插件存盘文件尚不存在，`quant auto` 会退出并由 agent 每 30 秒重试；这属于正常等待状态。日志里看到 `找不到插件存盘文件` 时，先在游戏里完成一次扫描并按 `/reload`。如果游戏正在运行、agent 也显示收到心跳并按下动作键，但游戏面板一直“没连上”，优先检查 agent 的完整性级别是否低于 WoW（见上面启动章节）。
+
+Windows 适配的关键点：
+
+- 截的是**客户区**（`GetClientRect` + `ClientToScreen`），不包含标题栏/边框；插件 `UIParent` 左上角正好对应客户区左上角。
+- 模块导入时启用 Per-Monitor DPI awareness，显示缩放不会让截图坐标偏移。
+- 颜色判断沿用上游：主信号块必须是至少 10×10、颜色误差很小的纯色方块；分解信号按 DE_KEYS 顺序对应品红色，买入/上架对应蓝色；走路信号是绿里带蓝、蓝通道 30 的倍数；心跳等纯色块、像素通道的定位标都由 `vision`/`wire` 的上游算法识别。
+- 像素通道的数据条由 `wire.Reader` 单独线程读取。Windows 上要魔兽位于前台且窗口未被其他应用遮挡时才会读；插件会循环重播每帧，短暂切换注意力漏一帧不要紧，长期后台时不会读。小规格（10,255 字节）和全量扫描用的大容量规格（268,825 字节测试消息）都在这台机器上真实收全过。
+- 插件导出 `Recommendations.lua` 后，`quant/export_lua.py` 会把它复制到 `local.toml` 指定的 `AddOns\ForeverQuantData`（Windows 的副本安装没有符号链接）；`patch_watch` / `patch_wave` 也会同步。
+- AHledger 价格表在 2026-12 已实测变成 **11 列**（第 10/11 列尚未写入公开文档）；解析器只读前 9 个已核对字段并忽略追加列，同时保留上游的限流/429 等待逻辑，并对连接超时/中断/5xx 短暂重试（默认最多 3 次）。
+
+## 已在本机完成的真实验证
+
+- 上游最新 `main` 已 rebase 到 `windows-port` 之上，`origin/main` 是本地提交的祖先；工作区干净。
+- 全套测试 217 项通过（包含上游新增 Lua 对照、像素通道、新行走协议，以及本移植的 Windows 信号/按键/颜色/配置测试）。
+- 在本机实际 WoW（Battle.net 启动的 High 完整性进程）窗口上验证：前台窗口识别、客户区截屏、新版 130 像素高信号区、F6 心跳信号按下后信号消失、面板显示「电脑端程序：已连上」。
+- 在新版插件里触发 `/fq wire test` 与 `/fq wire big`：agent 分别收到 10,255 字节 small 规格和 268,825 字节 bulk 规格的完整 `TEST` 消息，`quant auto` 也从收件箱读到了两条测试（新版像素通道真实可用）。
+- 旧版运行时完成过一次 `/fq scan` 全量只读扫描（102 批、23,252 条绿装/一口价记录），并完成过一次完整行情分析、导出 Recommendations。升级到最新 `main` 后，`quant auto` 已继续自动运行于新版数据和收件箱；本轮未开启任何自动买卖、自动取信/走路或钓鱼。
