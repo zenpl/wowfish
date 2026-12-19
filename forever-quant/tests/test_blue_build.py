@@ -133,5 +133,44 @@ class Rate(unittest.TestCase):
         self.assertEqual(slept, [21.0])
 
 
+class GearDB(unittest.TestCase):
+    def make_cfg(self, d, locale=None):
+        addons = Path(d) / "_forever_" / "Interface" / "AddOns"
+        addons.mkdir(parents=True)
+        if locale:
+            wtf = Path(d) / "_forever_" / "WTF"
+            wtf.mkdir(parents=True)
+            (wtf / "Config.wtf").write_text('SET textLocale "%s"\n' % locale, encoding="utf-8")
+        return {"addon": {"addons_dir": str(addons)}}
+
+    def test_new_dungeonsforevergear_localized_table(self):
+        """2026-12 的新版把物品表从 Core/Data/Data_Gear.lua 改到本地化文件，第 4 列图标可以是数字或字符串。"""
+        with tempfile.TemporaryDirectory() as d:
+            cfg = self.make_cfg(d, "zhCN")
+            data = Path(d) / "_forever_" / "Interface" / "AddOns" / "DungeonsForeverGear" / "Core" / "Data"
+            (data / "enUS").mkdir(parents=True)
+            (data / "Data_Gear.lua").write_text("local ns = _G.DF_NS or {}\nns.GearData = readKey('X')\n", encoding="utf-8")
+            # 9401 蓝武（品质3、等级38、单手剑）、3075 紫甲；最后一条图标是数字也应能读。
+            (data / "enUS" / "Data_Gear.lua").write_text(
+                'ns.GearData = {\n'
+                '  {9401,"盗匪长剑",3748187,"inv_sword_19"},\n'
+                '  {3075,"烈焰之眼",17402300,133603},\n'
+                '}\n', encoding="utf-8")
+            g = blue.gear_db(cfg)
+            self.assertEqual(len(g), 2)
+            self.assertEqual((g[9401]["q"], g[9401]["req"], g[9401]["sub"], g[9401]["cls"]), (3, 38, 7, 2))
+            self.assertEqual((g[3075]["cls"], g[3075]["q"]), (4, 4))
+
+    def test_old_inline_database_still_supported(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = self.make_cfg(d)
+            data = Path(d) / "_forever_" / "Interface" / "AddOns" / "DungeonsForeverGear" / "Core" / "Data"
+            data.mkdir(parents=True)
+            (data / "Data_Gear.lua").write_text('{35,"弯曲的法杖",1414531089,"inv_staff_08"}\n', encoding="utf-8")
+            g = blue.gear_db(cfg)
+            self.assertEqual(g[35]["name"], "弯曲的法杖")
+            self.assertEqual(g[35]["cls"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

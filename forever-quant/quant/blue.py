@@ -23,16 +23,50 @@ CACHE_VER = 5                           # 2 = 名单里加了蓝色防具（armo
 CACHE = Path(__file__).resolve().parent.parent / "data" / "blue_cache.json"
 
 
+GEAR_ITEM = re.compile(r'\{(\d+),"((?:[^"\\]|\\.)*)",(\d+),(?:"(?:[^"\\]|\\.)*"|\d+)\}')
+
+
+def _text_locale(addons_dir):
+    """读 WTF/Config.wtf 的 textLocale；读不到返回空串。只用来挑同名物品的本地化名称。"""
+    cfg_file = Path(addons_dir).parent.parent / "WTF" / "Config.wtf"
+    try:
+        m = re.search(r'^SET\s+textLocale\s+"([^"]+)"', cfg_file.read_text(encoding="utf-8", errors="replace"), re.M)
+        return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
+def _gear_candidates(cfg):
+    """新旧 DungeonsForeverGear 的装备库文件，按优先级排列。
+
+    旧版把全部物品放在 Core/Data/Data_Gear.lua；2026-12 的 2.x 版把它改成只读 TOC
+    元数据的加载器，真正内嵌的静态物品表改放到 Core/Data/<locale>/Data_Gear.lua。
+    这份 zhCN 客户端没有 zhCN 目录时，enUS 文件里的物品名恰好是简体中文且数据最全。
+    """
+    base = Path(os.path.expanduser(cfg["addon"]["addons_dir"])) / "DungeonsForeverGear" / "Core" / "Data"
+    out = [base / "Data_Gear.lua"]
+    locale = _text_locale(Path(os.path.expanduser(cfg["addon"]["addons_dir"])))
+    for name in (locale, "enUS", "zhTW"):
+        if name:
+            p = base / name / "Data_Gear.lua"
+            if p not in out:
+                out.append(p)
+    return out
+
+
 def gear_db(cfg):
     """装备库：{物品ID: {name, q(品质), ilvl, req, sub(武器子类), cls(2 武器 / 4 护甲)}}。"""
-    p = Path(os.path.expanduser(cfg["addon"]["addons_dir"])) / "DungeonsForeverGear" / "Core" / "Data" / "Data_Gear.lua"
-    if not p.exists():
-        return {}
-    out = {}
-    for m in re.finditer(r'\{(\d+),"((?:[^"\\]|\\.)*)",(\d+),"[^"]*"\}', p.read_text(encoding="utf-8", errors="replace")):
-        i, name, v = int(m.group(1)), m.group(2), int(m.group(3))
-        out[i] = dict(name=name, q=v % 8, ilvl=(v >> 3) % 256, req=(v >> 11) % 256, sub=(v >> 19) % 32, cls=4 if (v >> 24) % 2 else 2)
-    return out
+    for p in _gear_candidates(cfg):
+        if not p.exists():
+            continue
+        out = {}
+        for m in GEAR_ITEM.finditer(p.read_text(encoding="utf-8", errors="replace")):
+            i, name, v = int(m.group(1)), m.group(2), int(m.group(3))
+            out[i] = dict(name=name, q=v % 8, ilvl=(v >> 3) % 256, req=(v >> 11) % 256,
+                          sub=(v >> 19) % 32, cls=4 if (v >> 24) % 2 else 2)
+        if out:
+            return out
+    return {}
 
 
 def profile(series):

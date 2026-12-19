@@ -1006,7 +1006,7 @@ local btnSell = MakeButton("上架背包里的货", 530, 180, function() Forever
 btnSell:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     GameTooltip:AddLine("上架背包里的货", 0.33, 0.8, 1)
-    GameTooltip:AddLine("找出背包里和「绿装捡漏」名单对得上的装备，按名单上的目标卖价挂出去。需要先打开拍卖行。", 1, 1, 1, true)
+    GameTooltip:AddLine("找出背包里和「绿装捡漏」名单对得上的装备，按名单上的目标卖价挂出去；背包里未绑定的历史绿/蓝装备也会一起认领，按同款市场价定价、商店回收价做地板。需要先打开拍卖行。", 1, 1, 1, true)
     GameTooltip:AddLine("点一次就把背包里所有待上架的集中挂完：先认出拍卖行退回来的流拍货，逐件查同款价，再由电脑端一件件挂出去，挂完自己停。中途再点一次可以停下。", 1, 1, 1, true)
     GameTooltip:AddLine("电脑端程序没连上时，点一下挂一件。右下角「自动上架」开着的话不用点，有货就会自己挂。", 0.7, 0.7, 0.7, true)
     GameTooltip:Show()
@@ -4605,12 +4605,71 @@ function Trade.Adopt(quiet)
     end
     if #holdings == 0 then print("|cff55ccffFQ|r 背包里没有在「绿装捡漏」名单上出现过的装备。名单外的货要手动挂。") end
 end
+-- 历史货品：以前买的、旧名单里的、或者名单已经换掉的装备，不在当前 known 里也应当能卖。
+-- 只认背包里未绑定的绿/蓝/紫装备（品质 2+、有商店回收价、不是灵魂绑定/任务物品）；
+-- 不碰炉石、白色灰色垃圾、材料、消耗品。只会加进待上架，不会触发购买。
+function Trade.LegacyEligible(info)
+    if not info or info.bound or info.noValue then return false end
+    local cls, q, bind, equip, sell = info.class, info.quality, info.bind, info.equip, info.sell
+    if cls ~= 2 and cls ~= 4 then return false end
+    if (q or 0) < 2 or (sell or 0) <= 0 then return false end
+    if bind == 1 or bind == 4 then return false end                    -- 灵魂绑定 / 任务物品
+    if not equip or equip == "INVTYPE_NON_EQUIP_IGNORE" then return false end
+    return true
+end
+-- 把背包里尚未登记的可交易装备收进待上架（历史货品）。之后走正常查同款定价：
+-- 没有历史模型目标价时，成本先用商店回收价做地板，参考价 = 商店价 × 3；
+-- 实际上架时优先贴着同款最低价（见 PriceDecide 的 legacy 分支）。
+function Trade.AdoptLegacy(quiet)
+    ForeverQuantDB.holdings = ForeverQuantDB.holdings or {}
+    local holdings, n = ForeverQuantDB.holdings, 0
+    local have = {}
+    for _, h in ipairs(holdings) do
+        local k = (h.item_id or 0) .. ":" .. (h.name or "")
+        have[k] = (have[k] or 0) + 1
+    end
+    local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
+    local getSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+    local getItem = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local getContainerInfo = C_Container and C_Container.GetContainerItemInfo
+    for bag = 0, 4 do
+        for slot = 1, (getSlots(bag) or 0) do
+            local link = getLink(bag, slot)
+            if link then
+                local id = tonumber(string.match(link, "item:(%d+)")) or 0
+                local name = string.match(link, "%[(.-)%]") or "?"
+                local key = id .. ":" .. name
+                if id > 0 and (have[key] or 0) > 0 then
+                    have[key] = have[key] - 1                    -- 已经在待上架名单里的那几件
+                elseif id > 0 and not Trade.Known(id, name) then
+                    local base, _, quality, ilvl, req, itype, isub, _, equipLoc, _, sell, classID, subclassID, bindType = getItem(id)
+                    local ci = getContainerInfo and getContainerInfo(bag, slot) or nil
+                    local info = { class = classID, quality = quality or (ci and ci.quality), sell = sell or 0,
+                        equip = equipLoc, bind = bindType, bound = ci and ci.isBound, noValue = ci and ci.hasNoValue }
+                    if Trade.LegacyEligible(info) then
+                        local vendor = sell or 0
+                        local target = math.max(vendor * 3, 100)
+                        Trade.AddHolding(id, 0, name, vendor, target)
+                        holdings[#holdings].legacy = true
+                        have[key] = 0
+                        n = n + 1
+                    end
+                end
+            end
+        end
+    end
+    if not quiet or n > 0 then
+        print(string.format("|cff55ccffFQ|r 历史货品：从背包认领 %d 件未绑定的绿/蓝装备进入待上架（现有待上架 %d 件）。没有历史目标价的按同款挂价定价、商店回收价当地板。", n, #holdings))
+    end
+    return n
+end
 
 -- 上架查同款时，最便宜的一两件是不是"明显标错的压价单"：返回 (要买几件, 参照价)。
 --   它们和后面的同款之间要差一倍以上（MIS_GAP）；三件以上都这么便宜就是行情，不是标错。
 --   后面有两件以上同款时拿同款最低价当参照；不足两件时拿原目标价当参照（一件孤零零的高价不可信）。
 --   还要买来转手有赚头、钱够。
 function Pricing.Mistakes(h, prices)
+    if h and h.legacy then return 0 end                 -- 历史货品只查同款定自己的价，不顺带买别人的货
     local MIS_GAP = 2.0
     for k = 1, math.min(2, #prices) do
         local others = #prices - k
@@ -4699,7 +4758,7 @@ function Pricing.Restore(h)                          -- 流拍退回来重新排
     if a then h.anchor, h.blue = a.p, a.blue or h.blue end
 end
 function Pricing.Slow(h)                             -- 这件是不是走差价的。第二个返回值：是配方
-    if not h or h.ctl or h.fixed or Pricing.Dumping(h) then return false end
+    if not h or h.ctl or h.fixed or h.legacy or Pricing.Dumping(h) then return false end
     local a = Pricing.Anchor(h)
     -- 只按卖货点分线：5 金以上才走差价。2026-11-22 我曾把 2 金以上的蓝装、配方也算进来，结果「公式：附魔手套 - 高级草药学」
     -- （2 金多一张、一天卖十几张，明明是走量的货）被按住不挂、一次只挂一张，两天攒了几十张在包里。玩家 11-24 指出后改回。
@@ -4792,6 +4851,27 @@ function Pricing.Unvendor()
 end
 local function PriceDecide(h, prices)
     local low, n = prices[1], #prices
+    if h.legacy and (h.relist or 0) == 0 then
+        -- 历史货品没有模型估价：第一次挂价直接跟当前同款市场走，不拿一个拍脑袋的目标价硬扛。
+        local vendor = select(11, ItemInfo(h.item_id)) or 0
+        local floorP, post, why = math.max(100, math.ceil(vendor / (1 - AH_CUT))), nil, nil
+        if low then
+            local cand = Undercut(low)
+            if cand >= floorP then
+                post, why = cand, string.format("历史货品跟同款：%d 件在售，最低 %s", n, SilverText(low))
+            else
+                post, why = math.max(floorP, h.target or 0), string.format("同款最低 %s 低于商店回收保底，按保底价挂", SilverText(low))
+            end
+        else
+            post, why = math.max(floorP, h.target or 0), "历史货品没有同款在售，按商店价的 3 倍试挂"
+        end
+        local changed = h.post ~= post
+        h.post, h.priced_at, h.wait, h.waitLow = post, time(), nil, nil
+        if changed then
+            print(string.format("|cff55ccffFQ|r 历史货品定价 %s：%s → 挂 %s（参考 %s，商店回收 %s）", h.name or "?", why, SilverText(post), SilverText(h.target or 0), SilverText(vendor)))
+        end
+        return
+    end
     if Pricing.Slow(h) then                              -- 走差价的货：另一套，见上面的说明
         local a = Pricing.Anchor(h)
         h.target, h.relist = a, 0
@@ -4817,7 +4897,7 @@ local function PriceDecide(h, prices)
     end
     h.wait, h.waitLow = nil, nil
     if (h.relist or 0) > 5 then h.relist = 1 end           -- 老算法数出来的虚高次数：作废，按流拍一次算
-    local floorPrice = math.ceil((h.cost or 0) * 1.15 / (1 - AH_CUT))      -- 低于这个价就不到 15% 利润了
+    local floorPrice = math.ceil((h.cost or 0) * 1.15 / (1 - AH_CUT))      -- 低于这个价就不到 15% 利润了（历史货品的成本先按商店回收价做地板）
     local post, why
     if not low then
         post, why = h.target, "没有同款在售，按原目标价"
@@ -4918,14 +4998,20 @@ local function PriceReady(h)        -- 这件有新鲜的定价了吗？没有�
     if h.fixed then h.post, h.priced_at = h.fixed, time() return true end      -- 你指定了价的：不查同款
     if PriceFresh(h) then return true end
     if h.ctl then return false end                       -- 控价的货不查同款、不跟价：价由排班给
-    if Pricing.cur then return false end
+    if Pricing.cur then Pricing.lastWhy = "busy:" .. tostring(Pricing.cur.h and Pricing.cur.h.name); return false end
     local bag, slot = FindInBags(h.item_id, h.suffix_id, h.name)
-    if not bag then return false end
+    if not bag then Pricing.lastWhy = "not_in_bag:" .. tostring(h.name); return false end
     local ok, key = pcall(C_AuctionHouse.GetItemKeyFromItem, ItemLocation:CreateFromBagAndSlot(bag, slot))
     if not ok or not key then h.post, h.priced_at = h.target, time() return true end      -- 查不了就用原目标价
-    if ForeverQuantScan.running or Trade.state ~= "idle" or ForeverQuantPeer.cur or Pool.cur or Pool.fav or (Pool.bq and Pool.bq.sent) or not ForeverQuantView.Ready() then return false end
+    if ForeverQuantScan.running or Trade.state ~= "idle" or ForeverQuantPeer.cur or Pool.cur or Pool.fav or (Pool.bq and Pool.bq.sent) or not ForeverQuantView.Ready() then
+        Pricing.lastWhy = string.format("blocked:%s scan=%s trade=%s peer=%s pool=%s fav=%s bq=%s ready=%s", tostring(h.name),
+            tostring(ForeverQuantScan.running), tostring(Trade.state), tostring(ForeverQuantPeer.cur and true), tostring(Pool.cur and true),
+            tostring(Pool.fav and true), tostring(Pool.bq and Pool.bq.sent), tostring(ForeverQuantView.Ready()))
+        return false
+    end
     Pricing.cur, Pricing.since = { h = h, key = key }, GetTime()
-    if not pcall(ForeverQuantView.Search, key, {}, false) then Pricing.cur = nil; h.post, h.priced_at = h.target, time() return true end
+    Pricing.lastWhy = "querying:" .. tostring(h.name)
+    if not pcall(ForeverQuantView.Search, key, {}, false) then Pricing.cur = nil; h.post, h.priced_at = h.target, time(); Pricing.lastWhy = "search_failed:" .. tostring(h.name); return true end
     return false
 end
 Pricing.frame = CreateFrame("Frame")
@@ -4976,6 +5062,7 @@ Pricing.frame:SetScript("OnEvent", function()
         prices = rest
     end
     PriceDecide(c.h, prices)
+    Pricing.lastWhy = string.format("result:%s n=%d post=%s", tostring(c.h.name), #prices, tostring(c.h.post))
     -- 包里还有同名的：用这一次查到的同款价一起定，不再各查一遍（查询是限速的，和买入、扫货抢同一个额度）
     for _, o in ipairs(ForeverQuantDB.holdings or {}) do
         if o ~= c.h and o.item_id == c.h.item_id and o.name == c.h.name and not o.fixed and not o.ctl and not PriceFresh(o) then PriceDecide(o, prices) end
@@ -4986,6 +5073,7 @@ Pricing.frame:SetScript("OnUpdate", function()
     if c and GetTime() - Pricing.since > 6 then          -- 查询没回来：按"没有同款"处理
         Pricing.cur = nil
         PriceDecide(c.h, {})
+        Pricing.lastWhy = "timeout:" .. tostring(c.h.name) .. " post=" .. tostring(c.h.post)
     end
 end)
 
@@ -5101,6 +5189,36 @@ function Trade.BagWhy()
         if shown < 25 and not string.find(l, "：能挂，", 1, true) and not string.find(l, "^（不在包里") and not string.find(l, "名单上也没有", 1, true) then print("|cff55ccffFQ|r " .. l); shown = shown + 1 end
     end
     print(string.format("|cff55ccffFQ|r 背包对账：共 %d 行，不在包里的记录 %d 条。全部结果已存下。", #out, ghosts))
+end
+-- 只读导出背包里每件东西的元数据，给历史货品的定价/筛选做诊断（/fq bagdump）。
+function Trade.BagDump()
+    local getLink = (C_Container and C_Container.GetContainerItemLink) or GetContainerItemLink
+    local getSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+    local getItem = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    local getContainerInfo = C_Container and C_Container.GetContainerItemInfo
+    local out = {}
+    for bag = 0, 4 do
+        for slot = 1, (getSlots(bag) or 0) do
+            local link = getLink(bag, slot)
+            if link then
+                local id, suffix = string.match(link, "item:(%d+):[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d*)")
+                id, suffix = tonumber(id) or 0, tonumber(suffix) or 0
+                local name = string.match(link, "%[(.-)%]") or "?"
+                local base, _, quality, ilvl, req, itype, isub, _, equipLoc, _, sell, classID, subclassID, bindType = getItem(id)
+                local _, _, _, iloc, _, icls, isubs = instant(id)
+                local ci = getContainerInfo and getContainerInfo(bag, slot) or nil
+                out[#out + 1] = { bag = bag, slot = slot, id = id, suffix = suffix, name = name, base = base or name,
+                    quality = quality or (ci and ci.quality), ilvl = ilvl, req = req, type = itype, subtype = isub,
+                    equip = equipLoc or iloc, class = classID or icls, subclass = subclassID or isubs, sell = sell or 0,
+                    bind = bindType, stack = ci and ci.stackCount, count = ci and ci.count, bound = ci and ci.isBound,
+                    noValue = ci and ci.hasNoValue }
+            end
+        end
+    end
+    ForeverQuantDB.bagDump = out
+    print(string.format("|cff55ccffFQ|r 背包元数据：%d 件，已存 bagDump。", #out))
+    return out
 end
 ForeverQuantTradeInBags = Trade.InBags
 -- 流拍一次算几次：流拍惩罚、降价这些规矩都是按"挂满 8 小时没卖掉 = 1 次"定的，挂 2 小时流拍只算 1/4 次
@@ -6507,6 +6625,7 @@ ForeverQuantModes.Sell = function()
     local before = #(ForeverQuantDB.holdings or {})
     ForeverQuantLedger.BagCheck()                          -- 先把拍卖行退回来的认出来
     Trade.Adopt(before > 0)                                -- 第一次点才打印清单
+    Trade.AdoptLegacy(before > 0)                          -- 旧名单/旧库存里没登记的装备也纳入，按同款市价上架
     local n = 0
     for _, h in ipairs(ForeverQuantDB.holdings or {}) do
         if Trade.Postable(h) and FindInBags(h.item_id, h.suffix_id, h.name) then n = n + 1 end
@@ -6539,6 +6658,26 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         else print("|cff55ccffFQ|r 用法：/fq reprice 物品ID 件数 新价（银）。例：/fq reprice 9809 3 115 = 把 9809 里挂得最贵的 3 件撤下来按 1 金 15 银重挂；新价填 0 = 贴着同款最低价挂。") end
     elseif cmd == "bagwhy" then
         Trade.BagWhy()
+    elseif cmd == "bagdump" then
+        Trade.BagDump()
+    elseif cmd == "pricedbg" then
+        local cur = Pricing.cur
+        print(string.format("|cff55ccffFQ|r 定价排查：state=%s posting=%s cur=%s since=%s autoPress=%s tradeOn=%s key=%s online=%s lastWhy=%s",
+            tostring(Trade.state), tostring(Trade.posting and Trade.posting.h and Trade.posting.h.name),
+            tostring(cur and cur.h and cur.h.name), cur and string.format("%.1f", GetTime() - Pricing.since) or "-",
+            tostring(TradeCfg().autoPress), tostring(Trade.on), tostring(Action.keyIdx), tostring(Action.Online()), tostring(Pricing.lastWhy)))
+        local shown = 0
+        for _, h in ipairs(ForeverQuantDB.holdings or {}) do
+            if shown < 12 then
+                shown = shown + 1
+                print(string.format("   %s legacy=%s post=%s priced=%s fail=%s wait=%s", tostring(h.name), tostring(h.legacy and true),
+                    tostring(h.post), tostring(h.priced_at), tostring(h.fail), tostring(h.wait)))
+            end
+        end
+    elseif cmd == "adopt" then
+        local n = Trade.AdoptLegacy(false)
+        print(string.format("|cff55ccffFQ|r /fq adopt：认领了 %d 件历史装备；待上架共 %d 件。", n, #(ForeverQuantDB.holdings or {})))
+        if frame:IsShown() then Refresh() end
     elseif cmd == "sell" then
         ForeverQuantModes.Sell()
     elseif cmd == "unsell" then
@@ -6622,7 +6761,7 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
     elseif cmd == "cal" then                                -- 像素通道的颜色校准：在左上角画一张色卡（见 Scan.lua 末尾）
         ForeverQuantWire.Cal()
     elseif cmd == "help" then
-        print("|cff55ccffFQ|r /fq 打开列表 · /fq recipe 掉落配方 · /fq blue 蓝武 · /fq armor 蓝甲 · /fq de 今天划算的分解 · /fq watch 我常分解的货 · /fq demacro [物品ID] 生成分解宏 · /fq fish 开始/停止钓鱼 · /fq snipe 开关自动买入（/fq snipe auto 开关自动上架）· /fq sell 把背包里名单上的货排队上架（/fq unsell 清空，/fq holdings 查看）· /fq scan 全量扫描（先打开拍卖行）· /fq stop 中断扫描")
+        print("|cff55ccffFQ|r /fq 打开列表 · /fq recipe 掉落配方 · /fq blue 蓝武 · /fq armor 蓝甲 · /fq de 今天划算的分解 · /fq watch 我常分解的货 · /fq demacro [物品ID] 生成分解宏 · /fq fish 开始/停止钓鱼 · /fq snipe 开关自动买入（/fq snipe auto 开关自动上架）· /fq sell 把背包里名单上的货排队上架 · /fq adopt 认领背包里未绑定的历史绿/蓝装备（按同款定价）· /fq unsell 清空 · /fq holdings 查看 · /fq scan 全量扫描（先打开拍卖行）· /fq stop 中断扫描")
     elseif cmd == "recipe" or cmd == "watch" or cmd == "de" then
         mode, offset = cmd, 0
         frame:Show(); Refresh()
