@@ -5335,10 +5335,12 @@ postFrame:SetScript("OnUpdate", function(_, elapsed)
             end
         end
     end
-    -- 「自动上架」开着：名单上的掉落配方买回来在包里的，隔十秒认领一次
+    -- 「自动上架」开着：掉落配方、以及取回/流拍/旧号留下来的未绑定历史装备，隔十秒认领一次。
+    -- 不认领就会越攒越多把背包塞满；取信只留一个空位时，下一封会永远拿不出来，形成死循环。
     if AuctionHouseFrame and AuctionHouseFrame:IsShown() and TradeCfg().autoPress and GetTime() >= (Trade.recipeAt or 0) then
         Trade.recipeAt = GetTime() + 10
         Trade.AdoptRecipes()
+        Trade.AdoptLegacy(true)
     end
     -- 后台定价：拍卖行开着、背包里有待上架的货，就主动把价查好（不用你点），按钮跟着变
     -- 先后要和真正上架的那一步（DoPost）一样，都按 Trade.PostOrder：以前这里按清单原顺序查价、请按键，上架却按快货优先挑，
