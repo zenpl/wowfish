@@ -2001,7 +2001,10 @@ do
             end
             -- 自动出发：开着、拍卖行开着、别的都闲着、有新信、离上一趟够久
             W.idleTick = (W.idleTick or 0) + elapsed
-            if W.idleTick < 5 then return end
+            -- 每 5 秒才看一次会和 AUTO_INTERVAL=5 的自动快扫锁在同一相位：
+            -- 每次都正好撞上 P.Busy()，取信永远轮不到（2026-12-20 观察：12 件在信箱闲置 6 分钟）。
+            -- 两次秒级检查足以在一次快扫结束后的空隙里插入，避免相位饥饿。
+            if W.idleTick < 2 then return end
             W.idleTick = 0
             local c = ForeverQuantDB and ForeverQuantDB.walk
             if not (c and c.on) or not W.Ready() then return end
