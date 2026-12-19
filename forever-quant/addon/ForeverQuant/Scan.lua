@@ -2134,6 +2134,11 @@ do
             if did then W.took, W.takeAt, W.quiet = W.took + 1, now + 0.6, now return end
             if now - W.quiet < 2.5 then W.takeAt = now + 0.5 return end      -- 等信箱列表刷新，确认真没有了
             if free and free <= 1 then Say("背包满了，信箱里剩下的下一趟再拿。") end
+            -- 自检自愈：本次已把信箱取空，任何“不在背包”的待上架都不可能在等邮件，是幽灵记录。
+            -- 只在这个硬证据成立时删，绝不靠猜测；只动 holdings，不改账本。
+            if GetInboxNumItems and GetInboxNumItems() == 0 and ForeverQuantTrade and ForeverQuantTrade.PruneGhosts then
+                ForeverQuantTrade.PruneGhosts("信箱已取空", false)
+            end
             if CloseMail then CloseMail() end
             W.staleN = W.Pending()                                           -- 这一趟取完还对不上的：不再为它们专门跑
             local took = W.took

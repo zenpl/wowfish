@@ -2690,6 +2690,35 @@ ev:SetScript("OnEvent", function(_, event)
         ForeverQuantDB.known = ForeverQuantDB.known or {}
         local reset = ForeverQuantPool.RuleReset()                  -- 打分规则换过了：按旧规则记的"到过几星"作废
         if reset > 0 then print(string.format("|cff55ccffFQ|r 打分规则更新了：%d 件货「以前到过二星、三星」的旧记录已清掉，按新规则重新扫到、重新达标的才回到快扫名单。", reset)) end
+        -- 历史快扫池（仓库 pool/quick_pool.json 由旧机器打包）：只补本机缺的候选和手动标记，
+        -- 不覆盖本机现有记录；旧价格只作为“先扫谁”的参考，实际买入仍要看本轮拍卖行现价。
+        local qp = ForeverQuantPoolPack
+        if type(qp) == "table" and type(qp.known) == "table" and ForeverQuantDB.poolPackStamp ~= qp.stamp then
+            ForeverQuantDB.known, ForeverQuantDB.marks = ForeverQuantDB.known or {}, ForeverQuantDB.marks or {}
+            local now, added, kept, marksAdded, marksKept = time(), 0, 0, 0, 0
+            for k, v in pairs(qp.known) do
+                if type(v) == "table" then
+                    if ForeverQuantDB.known[k] then kept = kept + 1 else
+                        local e = {}
+                        for kk, vv in pairs(v) do e[kk] = vv end
+                        e.packT, e.t, e.fromPack = v.t, now, qp.stamp          -- 保留原观察时间；只刷新入池年龄，避免一登录就被当过期删掉
+                        ForeverQuantDB.known[k] = e
+                        added = added + 1
+                    end
+                end
+            end
+            for k, v in pairs(qp.marks or {}) do
+                if ForeverQuantDB.marks[k] == nil then
+                    if type(v) == "table" then local e = {}; for kk, vv in pairs(v) do e[kk] = vv end; ForeverQuantDB.marks[k] = e else ForeverQuantDB.marks[k] = v end
+                    marksAdded = marksAdded + 1
+                else marksKept = marksKept + 1 end
+            end
+            if qp.favCap and (not ForeverQuantDB.favCap or ForeverQuantDB.favCap < qp.favCap) then ForeverQuantDB.favCap = qp.favCap end
+            if not ForeverQuantDB.quickPoolCap then ForeverQuantDB.quickPoolCap = math.min(100, tonumber(qp.favCap) or 60) end
+            ForeverQuantDB.poolPackStamp, ForeverQuantDB.poolPackMergedAt = qp.stamp, now
+            print(string.format("|cff55ccffFQ|r 历史快扫池已合并：新增 %d 件，保留本机 %d 件，手标 +%d / 保留 %d；池目标 %d 件。",
+                added, kept, marksAdded, marksKept, ForeverQuantDB.quickPoolCap))
+        end
         for _, line in ipairs(ForeverQuantDB.liveLog or {}) do      -- 以前扫到过的候选也算（你这次手动买的那些就在里面）
             local t, id, suffix, buy, target, stars, name = string.match(line, "^(%d+)|(%d+)|(%-?%d+)|(%d+)|(%d+)|(%d+)|(.+)$")
             if name and tonumber(target) > 0 and tonumber(t) >= (ForeverQuantDB.ruleAt or 0) then      -- 换规则之前记的星级不算
@@ -3218,6 +3247,42 @@ function Pool.BudgetOk(tier, price, epic, recipe, careful)
 end
 local BLUE_FRAC = 0.6                                                -- 蓝武：现价不超过"其它挂单中位价"的几成才提醒
 local POOL_MIN_TARGET, POOL_MAX = 3000, 100                          -- 能卖的价低于这个数的不进池（赚头太薄）；池子最多几件（不超过偏好位，一次批量查完）；绿装蓝装合在一起算
+-- 快扫池动态目标：单轮从一批快扫的实测耗时反馈，快就小幅加，慢/超时就减；受客户端实际可用偏好位数限制。
+-- 目标不是“越大越好”：总量只服务把一轮稳定压在约 1.5~2.5 秒，避免池子涨到 100+ 后拖慢买卖主循环。
+Pool.CAP_MIN, Pool.CAP_STEP, Pool.CAP_FAST, Pool.CAP_SLOW = 24, 4, 1.5, 2.5
+function Pool.HardCap()
+    return math.max(Pool.CAP_MIN, math.min(POOL_MAX, tonumber(ForeverQuantDB and ForeverQuantDB.favCap) or POOL_MAX))
+end
+function Pool.TargetCap()
+    local db = ForeverQuantDB or {}
+    local hard = Pool.HardCap()
+    local cap = tonumber(db.quickPoolCap) or math.min(hard, 60)
+    return math.max(Pool.CAP_MIN, math.min(hard, cap))
+end
+function Pool.TuneCap()
+    if not ForeverQuantDB or Pool.how ~= "偏好批量" or not Pool.took then return end
+    local old = Pool.TargetCap()
+    local hard = Pool.HardCap()
+    local ema = tonumber(ForeverQuantDB.quickPoolEma) or Pool.took
+    ema = ema * 0.65 + Pool.took * 0.35
+    ForeverQuantDB.quickPoolEma = ema
+    local new = old
+    if (Pool.timeouts or 0) > 0 then
+        new = old - Pool.CAP_STEP * 2
+    elseif ema > Pool.CAP_SLOW then
+        new = old - Pool.CAP_STEP
+    elseif ema < Pool.CAP_FAST and (Pool.n or 0) >= old then
+        new = old + Pool.CAP_STEP
+    end
+    new = math.max(Pool.CAP_MIN, math.min(hard, new))
+    if new ~= old then
+        ForeverQuantDB.quickPoolCap = new
+        print(string.format("|cff55ccffFQ|r 快扫池调节：%d → %d 件（本轮 %.1f 秒，平滑 %.1f 秒；上限 %d）。",
+            old, new, Pool.took, ema, hard))
+    elseif tonumber(ForeverQuantDB.quickPoolCap) ~= new then
+        ForeverQuantDB.quickPoolCap = new                         -- 上限变小后也把存盘值钳回，不然下次会虚高
+    end
+end
 function Pool.Busy() return Pool.cur ~= nil or Pool.fav ~= nil or Pool.bq ~= nil or #Pool.queue > 0 end
 -- 打分规则换了（电脑端导出的规则版本号变了）：存盘里"以前到过几星"是按旧规则打的，不能再拿来决定进不进池、更不能拿来当买入的星级。
 -- 做法：星级归到一星、"已验证"去掉，货本身留着（物品等级、你标的「要」都还在）；它下次被按新规则扫到并达标，自然回到池里。
@@ -3288,7 +3353,8 @@ function Pool.Build()
         if a.spd ~= b.spd then return a.spd > b.spd end
         return a.kn.id < b.kn.id
     end)
-    local cap = math.min(POOL_MAX, ForeverQuantDB.favCap or POOL_MAX)      -- 排在后面的直接不查，不再逐件轮流
+    local cap = Pool.TargetCap()
+    Pool.cap = cap                                                         -- 给 /fq selfcheck 和面板读；随单轮耗时动态调整
     local nb = math.min(#blues, math.max(Pool.BLUE_SLOTS, cap - #list), cap)
     local ng = math.min(#list, cap - nb)
     nb = math.min(#blues, cap - ng)
@@ -3687,6 +3753,7 @@ local function PoolDone()
     end
     Pool.doneAt = GetTime()
     Pool.took = Pool.doneAt - (Pool.startedAt or Pool.doneAt)
+    Pool.TuneCap()
     Pool.wantBlue = nil
     -- 蓝装 / 配方这一遍占着拍卖行的时候绿装快扫、上架都得等：下一遍至少隔这一遍用时的 5 倍，最多占六分之一的时间
     if (Pool.how == "蓝武" or Pool.how == "配方") and Trade.ctlScanAt then Trade.ctlScanAt = math.max(Trade.ctlScanAt, Pool.doneAt + 5 * Pool.took) end
@@ -5094,6 +5161,61 @@ function Trade.PostDur(h)
 end
 -- 这件待上架的货在不在背包里（不在 = 还在信箱，要去取）。取信那边用它判断有没有货要取
 function Trade.InBags(h) return h and h.item_id and FindInBags(h.item_id, h.suffix_id, h.name) ~= nil or false end
+-- 自检/自愈：只在信箱确认已空后调用。此时既不在背包、也不在信箱的待上架记录就是幽灵。
+function Trade.PruneGhosts(reason, quiet)
+    local hs = ForeverQuantDB and ForeverQuantDB.holdings or {}
+    local names = {}
+    for i = #hs, 1, -1 do
+        local h = hs[i]
+        if h and h.name and h.item_id and not Trade.InBags(h) then
+            names[#names + 1] = h.name or "?"
+            table.remove(hs, i)
+        end
+    end
+    if #names > 0 then
+        table.sort(names)
+        ForeverQuantDB.ghostClean = { t = time(), n = #names, names = names, reason = reason or "selfcheck" }
+        if not quiet then
+            print(string.format("|cff55ccffFQ|r 自检：%s，清掉 %d 条不在背包也不在信箱的幽灵待上架：%s",
+                tostring(reason or "selfcheck"), #names, table.concat(names, "、", 1, math.min(#names, 8)) .. (#names > 8 and " …" or "")))
+        end
+        if frame and frame:IsShown() then Refresh() end
+    end
+    return #names, names
+end
+-- /fq selfcheck：把关键循环状态一次显示并落盘，供人/电脑端核对是否真的在转。
+function Trade.SelfCheck()
+    local hs = ForeverQuantDB.holdings or {}
+    local inBag, missing = 0, {}
+    for _, h in ipairs(hs) do
+        if Trade.InBags(h) then inBag = inBag + 1 else missing[#missing + 1] = tostring(h.name or "?") end
+    end
+    local free, get = 0, (C_Container and C_Container.GetContainerNumFreeSlots) or GetContainerNumFreeSlots
+    if get then for bag = 0, 4 do free = free + (get(bag) or 0) end end
+    local P, W = ForeverQuantPool, ForeverQuantWalk
+    local poolN = (P and P.Build and #(P.Build())) or 0
+    local pending = W and W.Pending and (W.Pending()) or -1
+    local T = Trade.blue or {}
+    local online = ForeverQuantAction and ForeverQuantAction.Online and ForeverQuantAction.Online() or false
+    local hasMail = HasNewMail and HasNewMail() or false
+    local c = { t = time(), holdings = #hs, inBag = inBag, missing = missing, freeSlots = free, pending = pending,
+        pool = poolN, poolCap = P and P.TargetCap and P.TargetCap() or nil, poolEma = ForeverQuantDB.quickPoolEma,
+        nGreen = P and P.nGreen or nil, nBlue = P and P.nBlue or nil,
+        scan = autoOn and true or false, buy = Trade.on and true or false, post = TradeCfg().autoPress and true or false,
+        blueScan = T.scan and true or false, blueBuy = T.buy and true or false, bluePost = T.post and true or false,
+        online = online, hasMail = hasMail, scanHow = P and P.how or nil, scanN = P and P.n or nil,
+        scanDoneAt = P and P.doneAt or nil, pools = poolN, cacheAt = ForeverQuantDB.blue_at }
+    ForeverQuantDB.selfcheck = c
+    print(string.format("|cff55ccffFQ|r 自检：待上架 %d（在包 %d / 不在包 %d），空位 %d，取信待取 %s；快扫池 %d / 目标 %s（绿 %s / 蓝 %s）；联网=%s 邮件=%s。",
+        #hs, inBag, #hs - inBag, free, tostring(pending), poolN, tostring(P and P.TargetCap and P.TargetCap() or 0), tostring(P and P.nGreen or 0), tostring(P and P.nBlue or 0),
+        online and "是" or "否", hasMail and "有" or "无"))
+    print(string.format("|cff55ccffFQ|r 自检开关：扫货=%s 买入=%s 上架=%s；蓝装 扫货/买入/上架=%s/%s/%s；最近扫描=%s %s 件。",
+        c.scan and "开" or "关", c.buy and "开" or "关", c.post and "开" or "关",
+        c.blueScan and "开" or "关", c.blueBuy and "开" or "关", c.bluePost and "开" or "关",
+        tostring(c.scanHow or "-"), tostring(c.scanN or 0)))
+    if #missing > 0 then print("|cff55ccffFQ|r 自检：不在背包的待上架：" .. table.concat(missing, "、", 1, math.min(#missing, 12)) .. (#missing > 12 and " …" or "")) end
+    return c
+end
 -- 同一个名字可以是两件不同的货：这个服「斥候外套」有 6584（25 级）和 15524（31 级）两个编号，手套、腰带也一样。
 -- 流拍退回来的货是按名字认的，认回来时可能套上了另一个编号；待上架记录的编号和包里那件对不上，就永远"不在包里"、永远不挂
 -- （2026-12-08 玩家发现外套和手套老是漏挂：包里 20 来件没人管，名单上 70 多条找不到货的记录）。
@@ -6686,6 +6808,8 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
                     tostring(h.post), tostring(h.priced_at), tostring(h.fail), tostring(h.wait)))
             end
         end
+    elseif cmd == "selfcheck" then
+        Trade.SelfCheck()
     elseif cmd == "adopt" then
         local n = Trade.AdoptLegacy(false)
         print(string.format("|cff55ccffFQ|r /fq adopt：认领了 %d 件历史装备；待上架共 %d 件。", n, #(ForeverQuantDB.holdings or {})))
