@@ -2020,7 +2020,13 @@ do
                 end
             end
             if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return end
-            if not (HasNewMail and HasNewMail()) then return end
+            -- HasNewMail 在刚买完货/刚取完一批信后可能仍是 false（2026-12-20 实测：
+            -- pending=1、idle=true、HasNewMail=false，导致该件一直在信箱）。我们自己追踪的
+            -- 待取清单多出来就算有需求；只对真正没有新增待取的情况才等邮件的提示。
+            local hasMail = HasNewMail and HasNewMail()
+            local pending = W.Pending()
+            local fresh = pending - math.min(pending, W.staleN or 0)
+            if not hasMail and fresh <= 0 then return end
             if not W.Due(c, GetTime()) then return end
             if W.TripsLastHour(GetTime()) >= (c.cap or W.CFG.cap) then return end
             if not W.OthersIdle() then return end
@@ -2191,6 +2197,13 @@ do
             Say(string.format("调试：state=%s cmd=%s pos=%s,%s f=%s；SoftTargetInteract=%s Range=%s；softinteract=%s name=%s player=%s；target=%s",
                 tostring(W.state), tostring(W.cmd), tostring(x), tostring(y), tostring(f), cv("SoftTargetInteract"), cv("SoftTargetInteractRange"),
                 sno, sname, splayer, tostring(UnitName and UnitName("target") or "none")))
+            local now, n = GetTime(), W.Pending()
+            local idle = W.OthersIdle()
+            local due, why = W.Due(c, now)
+            Say(string.format("取信调试：pending=%s staleN=%s pendN=%s lastTripAge=%s settleAge=%s idle=%s due=%s（%s） HasNewMail=%s",
+                tostring(n), tostring(W.staleN), tostring(W.pendN), W.lastTrip and string.format("%.1f", now - W.lastTrip) or "-",
+                W.pendAt and string.format("%.1f", now - W.pendAt) or "-", tostring(idle), tostring(due), tostring(why),
+                tostring(HasNewMail and HasNewMail())))
         else
             local len = 0
             for i = 2, #(c.path or {}) do len = len + Dist(c.path[i - 1].x, c.path[i - 1].y, c.path[i]) end

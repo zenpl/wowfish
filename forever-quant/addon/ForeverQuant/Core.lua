@@ -5695,7 +5695,13 @@ function Ledger.Expired(name, note, mode)        -- mode: nil = 账上在售的�
     end
     -- 大宗货退回来不走装备这条线：这里的"待上架"是一件一件按装备挂的，拿它挂大宗货会把整批的总价当成一件的价
     -- （2026-11-19：黑铁矿石一件挂 40 金，挂不上、又被当成流拍、再降价再挂，账上刷出一串假的上架和卖出）。
-    if row and row.item_id and row.item_id ~= 0 and not (Ledger.bulk and Ledger.bulk[name]) then
+    -- 历史装备自动认领会比系统到期消息先一步把回到背包的那件加进 holdings。
+    -- 这时同一件货已有待上架记录，不要再加一条（否则其中一条会在另一条上架后变成永远“不在背包”的幽灵）。
+    local already = false
+    for _, h in ipairs(ForeverQuantDB.holdings or {}) do
+        if h.name == name and not h.vendor then already = true break end
+    end
+    if row and row.item_id and row.item_id ~= 0 and not already and not (Ledger.bulk and Ledger.bulk[name]) then
         local kn = ForeverQuantTrade.Known(row.item_id, name)
         ForeverQuantTrade.AddHolding(row.item_id, kn and kn.suffix or 0, name, row.cost or 0, row.price or (kn and kn.target) or 0)
         local hs = ForeverQuantDB.holdings
