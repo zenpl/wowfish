@@ -11,8 +11,10 @@ def parse_pricetable(text):
     """解析 AHL1 文本价格表。
 
     首行: AHL1|<market path>|<unix 时间>|<行数>
-    每行: itemId:median:minBuyout:quantity:median7d:median30d:low:high:soldPerDay*10
+    每行: itemId:median:minBuyout:quantity:median7d:median30d:low:high:soldPerDay*10[:后来加的列…]
     （列含义已和 /prices 明细接口逐项核对过；low/high 是数据源给的历史区间。）
+    2026-12-14 数据源在行尾加了两列（含义没核对，不用）。以前只认正好 9 列，多出两列后每一行都被悄悄跳过，
+    五天里每份快照都是 0 个物品、蓝装名单被清空。现在：只取前 9 列；首行说有货而一行都没读出来就报错，不再当成空表。
     """
     lines = text.strip().split("\n")
     head = lines[0].split("|")
@@ -23,12 +25,17 @@ def parse_pricetable(text):
     rows = []
     for line in lines[1:]:
         f = line.split(":")
-        if len(f) != 9:
+        if len(f) < 9:
             continue
-        v = [int(x) if x else 0 for x in f]
+        try:
+            v = [int(x) if x else 0 for x in f[:9]]
+        except ValueError:
+            continue
         rows.append(dict(item_id=v[0], median=v[1], min_buyout=v[2], quantity=v[3],
                          median7d=v[4], median30d=v[5], low=v[6], high=v[7],
                          sold_per_day=v[8] / 10.0))
+    if not rows and len(lines) > 1 and (not head[3].isdigit() or int(head[3]) > 0):
+        raise ValueError(f"价格表有 {len(lines) - 1} 行，一行都没读出来（格式变了？）: {lines[1][:60]!r}")
     return market, captured_at, rows
 
 

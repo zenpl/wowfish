@@ -29,6 +29,20 @@ class TestParse(unittest.TestCase):
         self.assertEqual((r["median7d"], r["median30d"]), (15, 15))
         self.assertAlmostEqual(r["sold_per_day"], 1596.5)
 
+    def test_extra_columns(self):
+        # 2026-12-14 起行尾多了两列：前 9 列照旧读
+        txt = "AHL1|forever/normal/horde/us|1797710689|2\n25:10000:10000:7:18750:9863:100:41437:14::\n35:6500:6400:16:2544:1616:59:9433:101::6400\n"
+        _, _, rows = collector.parse_pricetable(txt)
+        self.assertEqual([r["item_id"] for r in rows], [25, 35])
+        self.assertEqual((rows[1]["min_buyout"], rows[1]["high"]), (6400, 9433))
+        self.assertAlmostEqual(rows[1]["sold_per_day"], 10.1)
+
+    def test_nothing_readable_is_an_error(self):
+        # 有行但一行都读不出来：报错，不能当成"拍卖行空了"
+        with self.assertRaises(ValueError):
+            collector.parse_pricetable("AHL1|forever/normal/horde/us|1797710689|2\n25;10000\n35;6500\n")
+        self.assertEqual(collector.parse_pricetable("AHL1|forever/normal/horde/us|1797710689|0\n")[2], [])
+
     def test_bad_header(self):
         with self.assertRaises(ValueError):
             collector.parse_pricetable("<html>nope</html>")
