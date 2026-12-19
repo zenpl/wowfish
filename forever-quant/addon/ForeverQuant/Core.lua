@@ -81,6 +81,14 @@ local function Verdict(op, raw)
         local B, price = P.Budget(), op.max_unit_price or 0
         return (price <= B.unitHigh and P.BlueSpent().all + price <= B.total) and "buy" or "look"
     end
+    if op.floor then                                      -- 保底试挂：独立的小额1只规则，不冒充高胜率模型，也不受「新品先试」拦阻
+        local T = ForeverQuantTrade
+        if op.marked == "no" then return "skip" end
+        if not op.floorBuy or (op.expected_profit or 0) < ((ForeverQuantFloor and ForeverQuantFloor.MIN_PROFIT) or 100) then return "look" end
+        if T and T.Overstocked and T.Overstocked(op.name) then return "full" end
+        if T and T.Flop and T.Flop(op.name) then return "flop" end
+        return "buy"
+    end
     if T and T.Overstocked and not op.ctlBuy and not op.guard and op.marked ~= "no" and T.Overstocked(op.name) then return "full" end
     -- 保护性收货（规则见 Trade.GUARD，条件在做成候选时已经查过）：除非你标了「不要」或这种货流拍太多，就买
     if op.guard and op.marked ~= "no" then return (T and T.Flop and T.Flop(op.name)) and "flop" or "buy" end
@@ -1422,6 +1430,18 @@ local function LiveCompute(list)
     for _, op in ipairs(out) do
         if not op.stars then op.stars = (op.score >= (RULE.stars_3 or 85)) and 3 or ((op.score >= (RULE.stars_2 or 55)) and 2 or 1) end
     end
+    do
+        -- 保底试挂：下行由商店收购价托底，上行按同件其他后缀的最低价再让 10% 试挂。
+        -- 独立预算（每天 20 金），返回至多一只；不混入高胜率绿装模型的评分/验证口径。
+        if ForeverQuantFloor and ForeverQuantFloor.Compute then
+            local offered = {}
+            for _, op in ipairs(out) do offered[op.item_id .. ":" .. (op.suffix_id or 0)] = true end
+            for _, op in ipairs(ForeverQuantFloor.Compute(list, RULE)) do
+                local k = op.item_id .. ":" .. (op.suffix_id or 0)
+                if not offered[k] then offered[k] = true; out[#out + 1] = op end
+            end
+        end
+    end
     table.sort(out, function(a, b) if a.score ~= b.score then return a.score > b.score end return a.expected_profit > b.expected_profit end)
     -- 本金内：按分数从高到低买，花到手头金币的八成为止
     local budget, afford, fresh, seen = GetMoney() * 0.8, {}, 0, {}
@@ -1457,6 +1477,91 @@ local function LiveCompute(list)
     gear = showAll and gearAll or gearBudget
     liveGearAt, offset = time(), 0
     return #out, #afford, first and 0 or fresh
+end
+
+-- 保底试挂（2026-12-20 玩家思路）：现价接近商店收购价，失败时把货卖店，最大损失有限；
+-- 成功时按同件其他后缀的现价试挂，赚的是需求/错标的期权。不是无风险套利：
+-- 2 小时挂单押金约为商店价的 5%；若只能挂 8 小时（自动取信关着）押金约 20%，门槛会更严。
+-- 只拿一只、每天最多花 20 金；原有 GEAR 阈值不动，人工标「不要」仍一票否决。
+ForeverQuantFloor = { DAILY = 200000, MAX_LOSS = 0.15, MIN_LEVERAGE = 3, MIN_PROFIT = 100, UNDERCUT = 0.10, NEAR = 1.2 }
+function ForeverQuantFloor.Budget()
+    local db = ForeverQuantDB or {}
+    local today = date("%Y%m%d")
+    local b = db.floorBook
+    if not b or b.day ~= today then b = { day = today, spent = 0 }; db.floorBook = b end
+    return math.max(0, ForeverQuantFloor.DAILY - (b.spent or 0)), b
+end
+function ForeverQuantFloor.Spent(cost)
+    local _, b = ForeverQuantFloor.Budget()
+    b.spent = (b.spent or 0) + (cost or 0)
+end
+function ForeverQuantFloor.Compute(list, rule)
+    local F = ForeverQuantFloor
+    if not rule then return {} end
+    local left = F.Budget()
+    if left <= 0 then return {} end
+    local short = ForeverQuantTrade and ForeverQuantTrade.PostDur and ForeverQuantTrade.PostDur({}) == 1
+    local depRate = short and 0.05 or 0.20
+    local info, groups = {}, {}
+    for _, e in ipairs(list) do
+        local c = info[e.id]
+        if c == nil then
+            local nm, _, rarity, ilvl, req, classID, _, _, equipLoc, _, vendor = ItemInfo(e.id)
+            c = (vendor or 0) > 0 and { vendor = vendor, classID = classID, equip = equipLoc or "" } or false
+            info[e.id] = c
+        end
+        if c and (c.classID == 2 or c.classID == 4) and c.equip ~= "" and (e.price or 0) > 0 then
+            local gk = e.id .. ":" .. (e.ilvl or 0)
+            local g = groups[gk]
+            if not g then g = {}; groups[gk] = g end
+            g[#g + 1] = e
+        end
+    end
+    local picks, done = {}, (ForeverQuantTrade and ForeverQuantTrade.done) or {}
+    for _, g in pairs(groups) do
+        if #g >= 3 then
+            for _, e in ipairs(g) do
+                local c = info[e.id]
+                local price, vendor = e.price, c.vendor
+                if price <= vendor * F.NEAR and price <= rule.max_price then
+                    local others = {}
+                    for _, o in ipairs(g) do
+                        if o ~= e and (o.suffix or 0) ~= (e.suffix or 0) and (o.price or 0) > 0 then others[#others + 1] = o.price end
+                    end
+                    table.sort(others)
+                    if #others >= 2 then
+                        local target = math.floor(others[1] * (1 - F.UNDERCUT))
+                        local profit = math.floor(target * (1 - AH_CUT)) - price
+                        local deposit = math.floor(vendor * depRate)
+                        local loss = math.max(0, price + deposit - vendor)
+                        local leverage = loss > 0 and profit / loss or 999
+                        if profit >= F.MIN_PROFIT and loss <= price * F.MAX_LOSS and leverage >= F.MIN_LEVERAGE then
+                            local score = math.min(95, 35 + math.min(profit, 10000) / 10000 * 35 + math.min(leverage, 10) * 3)
+                            picks[#picks + 1] = {
+                                item_id = e.id, suffix_id = e.suffix or 0, name = e.name or ItemInfo(e.id), strategy = "GEAR",
+                                floor = true, floorBuy = true, max_unit_price = price, target_unit_price = target,
+                                max_quantity = 1, expected_profit = profit, score = math.floor(score * 10 + 0.5) / 10, stars = 2,
+                                verified = false, vendor_price = vendor, floor_loss = loss, floor_deposit = deposit, floor_leverage = leverage,
+                                reason = string.format("保底试挂 · 最多少 %s / 挂售净赚 %s", SilverText(loss), SilverText(profit)),
+                                note = string.format("保底试挂：现价 %s，商店收购 %s；按当前 %s 小时时长押金约 %s，失败卖店最多少 %s，成功按其他后缀最低价九折挂 %s，扣抽成净赚 %s，盈亏比 %.1f 倍。其他后缀只作参照，不保证成交；下行兜底是直接卖店。",
+                                    SilverText(price), SilverText(vendor), short and "2" or "8", SilverText(deposit), SilverText(loss),
+                                    SilverText(target), SilverText(profit), leverage),
+                                ikey = e.key, key = e.id .. ":" .. (e.suffix or 0) .. ":" .. price,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    table.sort(picks, function(a, b)
+        if a.floor_leverage ~= b.floor_leverage then return a.floor_leverage > b.floor_leverage end
+        return a.expected_profit > b.expected_profit
+    end)
+    for _, op in ipairs(picks) do
+        if not done[op.key] and op.max_unit_price <= left then return { op } end
+    end
+    return {}
 end
 
 -- 分解套利：按分解表和当前材料价，找"买来分解再卖材料"划算的绿装。priceOf = {材料ID = 最低价}
@@ -3979,6 +4084,7 @@ tradeFrame:SetScript("OnUpdate", function(_, elapsed)
         local r = Trade.ready
         if GetMoney() <= Trade.moneyBefore - r.price then          -- 钱真的扣了才算买到
             Trade.spent = Trade.spent + r.price
+            if r.op.floor and ForeverQuantFloor and ForeverQuantFloor.Spent then ForeverQuantFloor.Spent(r.price) end
             local h = { item_id = r.op.item_id, suffix_id = r.op.suffix_id or 0, name = r.op.name, cost = r.price,
                         target = r.op.target_unit_price, t = time() }
             if r.op.manual then
