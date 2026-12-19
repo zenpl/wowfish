@@ -1619,8 +1619,15 @@ autoFrame:SetScript("OnUpdate", function(_, elapsed)
                 autoNextAt = math.max(autoNextAt, GetTime() + AUTO_INTERVAL)                    -- 间隔从"忙完"算起，不抢买入和查价的时间
             elseif GetTime() >= autoNextAt then
                 autoNextAt = GetTime() + AUTO_INTERVAL
+                -- 快扫只能看已认识的货。持久化全量行情超过 4 小时就先只读刷新全表；
+                -- 否则分析端到 6 小时会把整页绿装建议当成过期而清空（2026-12-20 实际发生）。
+                local scanAge = time() - (tonumber(ForeverQuantDB.lastScanAt) or 0)
+                if scanAge >= 4 * 3600 and time() >= (tonumber(ForeverQuantDB.autoFullTryAt) or 0) then
+                    ForeverQuantDB.autoFullTryAt = time() + 300
+                    print(string.format("|cff55ccffFQ|r 全量行情已 %.1f 小时未刷新，自动重扫一遍（只读，不买卖）；扫完会重新算绿装建议。", scanAge / 3600))
+                    ForeverQuantScan.Start()
                 -- 该全量了（或者池子还是空的）就全量，否则只快扫高概率池
-                if not lastSweepAt or GetTime() - lastSweepAt >= SWEEP_EVERY or not (ForeverQuantPool and ForeverQuantPool.Start()) then
+                elseif not lastSweepAt or GetTime() - lastSweepAt >= SWEEP_EVERY or not (ForeverQuantPool and ForeverQuantPool.Start()) then
                     LiveRefresh(true)
                 end
             end
