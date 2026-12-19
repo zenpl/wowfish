@@ -2003,9 +2003,13 @@ VIEWS.blue.Build = function()
     local sp, BG = P.BlueSpent(), P.Budget()
     local nKind = 0
     for _, r in ipairs(out) do if r.tier then nKind = nKind + 1 end end
+    -- 重载后还没扫过现价时 P.blueWatchN 是 0；这时至少显示电脑端给出的候选数，
+    -- 别让已经有几百行蓝装数据的页面看起来像「蓝装一共 0」。
+    local totalWatch = P.blueWatchN or 0
+    if totalWatch <= 0 then totalWatch = #out end
     return list, (B and string.format(armorPage and "蓝甲捡漏（蓝色防具；指数是新做的，最多给到 B 档；开关和预算与蓝武共用）· 盯 %d 件（蓝装一共 %d）· 现价%s · 预算 %s，已压 %s（A %s / B %s / C %s）"
             or "蓝武捡漏（实验区，和绿装分开扫、分开买、分开挂）· 盯 %d 把（蓝装一共 %d）· 现价%s · 预算 %s，已压 %s（A %s / B %s / C %s）",
-        nKind, P.blueWatchN or 0, P.blueLive and ("是 " .. Age(P.blueLiveAt) .. "扫的") or "来自电脑端（开「蓝装扫货」或点「刷新现价」）",
+        nKind, totalWatch, P.blueLive and ("是 " .. Age(P.blueLiveAt) .. "扫的") or "来自电脑端（开「蓝装扫货」或点「刷新现价」）",
         SilverText(BG.total), SilverText(sp.all), SilverText(sp.A), SilverText(sp.B), SilverText(sp.C))
         or "还没有蓝色武器的数据：电脑端下次分析时生成（或运行 python3 -m quant blue）。需要本机装了 DungeonsForeverGear 插件。")
 end

@@ -409,7 +409,8 @@ def _blue(cfg, db, snap):
     if not snap:
         return None
     try:
-        b = bluemod.build(cfg, db, snap["id"])
+        # 维护/Windows 慢网络可用 FQ_BLUE_MAX_FETCH=0 只使用已有缓存，先出一份蓝装面板，不让导出等限流。
+        b = bluemod.build(cfg, db, snap["id"], max_fetch=int(os.environ.get("FQ_BLUE_MAX_FETCH", bluemod.MAX_FETCH)))
         if b:
             b["watch"] = list((cfg.get("blue") or {}).get("watch") or [])      # 点名重点盯的蓝色武器（config.toml 的 [blue] watch）
             # 要读面板的武器：60 级以下（2026-12-01 起，原来到 49）的蓝色和绿色武器全部（不管拍卖行现在有没有货），插件把提示文字存下来，
