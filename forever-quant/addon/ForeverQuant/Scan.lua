@@ -1599,6 +1599,32 @@ do
         c.ah, c.mail, c.via = nil, nil, nil              -- 第一版录的三个点（坐标读反了的），作废
         return c
     end
+    -- F10 绑定的是 INTERACTTARGET：只有 SoftTargetInteract 为 2（键鼠）或 3（总是）时才会自动选中
+    -- 面前的信箱/拍卖师。Windows 这台机器默认是 1（只有手柄），/console 又提示 "read only or secure"；
+    -- 但插件里 C_CVar.SetCVar 可以生效。每次准备走路前检查一次，缺了就用 3，省得走到地方却按不开。
+    function W.EnsureInteract()
+        local get = (C_CVar and C_CVar.GetCVar) or GetCVar
+        local set = (C_CVar and C_CVar.SetCVar) or SetCVar
+        if not get or not set then return true end          -- 离线/Lua 测试环境没有 CVar API
+        local ok, before = pcall(get, "SoftTargetInteract")
+        local n = tonumber(before)
+        if ok and n and n >= 2 then return true end
+        local okSet, why = pcall(set, "SoftTargetInteract", "3")
+        local okAfter, after = pcall(get, "SoftTargetInteract")
+        if okSet and okAfter and (tonumber(after) or 0) >= 2 then
+            if not W.interactSaid then
+                W.interactSaid = true
+                Say(string.format("取信：键盘软目标交互原来没开（SoftTargetInteract=%s），已自动设为 %s。", tostring(before), tostring(after)))
+            end
+            return true
+        end
+        if not W.interactWarned then
+            W.interactWarned = true
+            Say(string.format("取信：键盘软目标交互没开（SoftTargetInteract=%s，自动设置结果=%s %s）。请在游戏「选项 → 控制」里开启与目标互动/软目标，否则 F10 打不开信箱和拍卖师。",
+                tostring(before), tostring(okSet), tostring(why)))
+        end
+        return false
+    end
     -- 位置和朝向：游戏给什么就用什么，不解释哪个是北
     function W.Pos()
         local x, y = UnitPosition("player")
@@ -1650,6 +1676,7 @@ do
     function W.Resume(far)
         local c = W.Cfg()
         if W.Busy() or W.rec or not W.Ready() then return false, "现在走不了" end
+        if not W.EnsureInteract() then return false, "键盘软目标交互没开（SoftTargetInteract），请在游戏设置里开启与目标互动/软目标" end
         local x, y, f = W.Pos()
         if not x or not f then return false, "读不到角色的位置或朝向" end
         if UnitAffectingCombat and UnitAffectingCombat("player") then return false, "在战斗中" end
@@ -1844,6 +1871,7 @@ do
         if W.Busy() then return false, "已经在路上了" end
         if W.rec then return false, "正在录路线" end
         if not W.Ready() then return false, "路线还没录：开着拍卖行 /fq walk rec，然后走到信箱打开它" end
+        if not W.EnsureInteract() then return false, "键盘软目标交互没开（SoftTargetInteract），请在游戏设置里开启与目标互动/软目标" end
         local x, y, f = W.Pos()
         if not x or not f then return false, "读不到角色的位置或朝向（副本里读不到）" end
         if UnitAffectingCombat and UnitAffectingCombat("player") then return false, "在战斗中" end
@@ -2124,6 +2152,7 @@ do
             if W.rec then W.rec = nil; Say("不录了。") else W.Stop("你叫停了", true) end
         elseif sub == "on" or sub == "off" then
             if sub == "on" and not W.Ready() then return Say("路线还没录：开着拍卖行 /fq walk rec，然后走到信箱打开它。") end
+            if sub == "on" and not W.EnsureInteract() then return end
             c.on = sub == "on"
             W.saidWhy, W.failN, W.retryAt = nil, 0, nil
             Say("自动取信：" .. (c.on and string.format("开。拍卖行开着、手上没活、有新信时：有货等着取就去（连着买的并成一趟，两趟至少隔 %d 分钟）；只有货款时 %d 分钟去一趟；一小时最多 %d 趟。",
@@ -2140,6 +2169,25 @@ do
             Say(string.format("取信：回到拍卖师跟前以后朝 %d 度站（以后学到的朝向离它超过 60 度的不算数）。", math.floor(math.deg(f) + 0.5)))
         elseif sub == "ah" or sub == "mail" or sub == "via" or sub == "clear" then
             Say("录路线换了做法：开着拍卖行 /fq walk rec，然后手动走到信箱打开它，就录好了。")
+        elseif sub == "debug" then
+            -- 只读诊断：不改任何设置，供远程/Windows 端核对交互键和当前目标。
+            local x, y, f = W.Pos()
+            local get = (C_CVar and C_CVar.GetCVar) or GetCVar
+            local function cv(name)
+                local ok, v = pcall(get, name)
+                return ok and tostring(v) or "ERR"
+            end
+            local sno, sname, splayer = "none", "none", "none"
+            if UnitExists then
+                sno = tostring(UnitExists("softinteract"))
+                if UnitExists("softinteract") then
+                    sname = tostring(UnitName("softinteract") or "?")
+                    splayer = tostring(UnitIsPlayer and UnitIsPlayer("softinteract"))
+                end
+            end
+            Say(string.format("调试：state=%s cmd=%s pos=%s,%s f=%s；SoftTargetInteract=%s Range=%s；softinteract=%s name=%s player=%s；target=%s",
+                tostring(W.state), tostring(W.cmd), tostring(x), tostring(y), tostring(f), cv("SoftTargetInteract"), cv("SoftTargetInteractRange"),
+                sno, sname, splayer, tostring(UnitName and UnitName("target") or "none")))
         else
             local len = 0
             for i = 2, #(c.path or {}) do len = len + Dist(c.path[i - 1].x, c.path[i - 1].y, c.path[i]) end

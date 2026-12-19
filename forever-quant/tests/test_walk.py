@@ -157,6 +157,38 @@ STRAIGHT = [(0, 0), (-21, 13)]
 
 
 class WalkTest(unittest.TestCase):
+    def test_enables_soft_target_interact_for_keyboard(self):
+        """有些客户端默认 SoftTargetInteract=1（只对游戏手柄开），F10 会找不到信箱/拍卖师。走路前自动设为 3，且只设一次。"""
+        w = World()
+        w.L.execute("""
+            SOFT_CVAR = "1"
+            SOFT_SET_CALLS = 0
+            C_CVar = {
+                GetCVar = function(name) if name == "SoftTargetInteract" then return SOFT_CVAR end end,
+                SetCVar = function(name, value)
+                    if name == "SoftTargetInteract" then SOFT_SET_CALLS = SOFT_SET_CALLS + 1; SOFT_CVAR = value; return true end
+                    return false
+                end,
+            }
+        """)
+        self.assertTrue(w.W.EnsureInteract())
+        self.assertEqual(w.g.SOFT_CVAR, "3")
+        self.assertEqual(w.g.SOFT_SET_CALLS, 1)
+        self.assertTrue(w.W.EnsureInteract())
+        self.assertEqual(w.g.SOFT_SET_CALLS, 1)
+        self.assertTrue(any("已自动设为 3" in s for s in w.said()))
+
+    def test_soft_target_cvar_failure_is_reported(self):
+        w = World()
+        w.L.execute("""
+            C_CVar = {
+                GetCVar = function(name) return "1" end,
+                SetCVar = function(name, value) return false end,
+            }
+        """)
+        self.assertFalse(w.W.EnsureInteract())
+        self.assertTrue(any("键盘软目标交互没开" in s for s in w.said()))
+
     def trip(self, w, pts, sec=150):
         w.to_start(pts)
         r = w.W.Begin(True)
