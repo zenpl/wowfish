@@ -5947,18 +5947,53 @@ pcall(function()
 end)
 -- 补记：拿"我的拍卖"对账。账本里还标着在售、但我的拍卖里已经没有（或已标成售出）的，就是卖掉了而当时没记上
 -- （比如你不在线时卖的，或者上面那个消息匹配出错的时候）。补记的卖出时间只能写成对账的时间。
+-- 自检纠正：某些 SOLD 是旧版 Reconcile 仅因“本次我的拍卖结果里没看到”就推断出来的。
+-- 如果拍卖行现在明确说同名货还在卖，就把等量的这些误补记撤回，恢复成 OPEN；只动 补记 的 SOLD，不碰系统售出消息和真实 soldAt。
+function Ledger.RepairInferredSold(active)
+    if not active or not next(active) then return 0 end
+    local open, need = {}, {}
+    for _, r in ipairs(Ledger.rows or {}) do
+        if r.status == "open" and r.name then open[r.name] = (open[r.name] or 0) + 1 end
+    end
+    for name, n in pairs(active) do
+        local missing = n - (open[name] or 0)
+        if missing > 0 then need[name] = missing end
+    end
+    if not next(need) then return 0 end
+    local lg, names, removed = ForeverQuantDB.ledger or {}, {}, 0
+    for i = #lg, 1, -1 do
+        local ts, kind, id, suffix, qty, total, name, extra = string.match(lg[i], "^(%-?%d+)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|(.*)$")
+        if kind == "SOLD" and extra == "补记" and name and (need[name] or 0) > 0 then
+            table.remove(lg, i)
+            need[name] = need[name] - 1
+            removed = removed + 1
+            names[#names + 1] = name
+        end
+    end
+    if removed > 0 then
+        Ledger.builtSig, Ledger.builtSum = nil, nil
+        Ledger.Build()
+        ForeverQuantDB.soldRepair = { t = time(), n = removed, names = names }
+        print(string.format("|cff55ccffFQ|r 自检纠正：撤回 %d 条误补记的卖出（拍卖行仍在售），恢复待售：%s",
+            removed, table.concat(names, "、", 1, math.min(#names, 8)) .. (#names > 8 and " …" or "")))
+    end
+    return removed
+end
 function Ledger.Reconcile()
     if not (C_AuctionHouse.HasFullOwnedAuctionResults and C_AuctionHouse.HasFullOwnedAuctionResults()) then return end
     local active, left, pend, soldAt = {}, {}, {}, {}
+    local snapActive, snapSold = {}, {}
     for i = 1, (C_AuctionHouse.GetNumOwnedAuctions() or 0) do
         local info = C_AuctionHouse.GetOwnedAuctionInfo(i)
         if info and info.itemLink and (info.status or 0) == 0 then           -- 0 = 还在卖；1 = 已售出、钱在路上
             local _, _, name = ParseLink(info.itemLink)
             active[name] = (active[name] or 0) + 1
             left[name] = math.max(left[name] or 0, info.timeLeftSeconds or 0)
+            snapActive[#snapActive + 1] = name
         elseif info and info.status == 1 then
             -- 已售出、钱还押在拍卖行：这是拍卖行自己报的，拿它当"没到账的钱"的准数（金额和还要等多久都有）
             local _, _, name = ParseLink(info.itemLink or "")
+            snapSold[#snapSold + 1] = name
             local amount = info.buyoutAmount or info.bidAmount or 0
             local wait = info.timeLeftSeconds or Ledger.HOLD
             pend[#pend + 1] = { name = name, got = math.floor(amount * (1 - AH_CUT)), due = time() + wait }
@@ -5968,6 +6003,10 @@ function Ledger.Reconcile()
             end
         end
     end
+    ForeverQuantDB.ownedSnapshot = { t = time(), total = C_AuctionHouse.GetNumOwnedAuctions() or 0,
+        active = snapActive, sold = snapSold }
+    local activeAll = {}
+    for _, name in ipairs(snapActive) do activeAll[name] = (activeAll[name] or 0) + 1 end
     Ledger.pend = { at = time(), list = pend }
     Ledger.Build()
     local newest = {}                                                        -- 每个名字最近挂的那一笔：它的剩余时间最长，拿来学时长
@@ -5994,9 +6033,9 @@ function Ledger.Reconcile()
             elseif time() - (r.posted or 0) >= (r.dur or 24) * 3600 - 300 then
                 -- 挂满了时长才发现不见了，拍卖行也没报它卖出：可能中途卖了、钱早寄走了，也可能到期流拍了。分不清，先记去向不明
                 unknown[#unknown + 1] = r.name
-            elseif time() - (r.posted or 0) > 20 then                        -- 没到期就不见了：只能是卖掉（撤单另有记录）
-                LAdd("SOLD", 0, 0, 1, 0, r.name, "补记")
-                n = n + 1
+            -- 2026-12-20：单次“我的拍卖”结果里没看到不能推出已售。客户端结果可能不完整/被刷新替换，
+            -- 原逻辑会批量把仍在挂的蓝武误记成 SOLD…补记。现在只认真正的售出消息、soldAt 或到账信，
+            -- 不再凭缺席补记；未到期又暂时看不到的，记录留在 open，等下一次完整名单核对。
             end
         end
     end
@@ -6005,6 +6044,7 @@ function Ledger.Reconcile()
         print(string.format("|cff55ccffFQ|r 买卖记录对账：补记卖出 %d 笔%s。", n,
             #unknown > 0 and string.format("；另有 %d 件到期后不见了，分不清是卖了还是流拍，记成去向不明，取信后会自动判明", #unknown) or ""))
     end
+    Ledger.RepairInferredSold(activeAll)
     Ledger.FixHistory()
     Ledger.bagAt = GetTime() + 0.5
 end
