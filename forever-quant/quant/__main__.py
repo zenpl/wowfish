@@ -752,6 +752,16 @@ def cmd_install(cfg, db, a):
         print(f"已链接 {dst} -> {src}")
 
 
+def cmd_poolpack(cfg, db, a):
+    from . import poolpack
+    f = gear.find_saved_variables(cfg)
+    if not f:
+        print("没找到游戏存盘（ForeverQuant.lua）。"); return
+    s = poolpack.pack(f)
+    print(f"快扫池已打包：{poolpack.OUT}\n  存盘 {time.strftime('%m-%d %H:%M', time.localtime(f.stat().st_mtime))} · 记过 {s['known']} 件"
+          f"（三星 {s['three_star']}，二星 {s['two_star']}）· 手标 {s['marks']} 条（要 {s['want']}）· 偏好位 {s['fav']} · 物品等级 {s['key_lvl']}")
+
+
 def main():
     ap = argparse.ArgumentParser(prog="python -m quant", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -781,6 +791,7 @@ def main():
     p.add_argument("--days", type=int, default=7); p.add_argument("--offline", action="store_true", help="不联网，只看已存的"); p.add_argument("--force", action="store_true", help="忽略最短读取间隔")
     for name in ("trades", "report", "review", "install", "watch", "auto", "marks", "realized", "tags"):
         sub.add_parser(name)
+    sub.add_parser("poolpack", help="把游戏存盘里的快扫池（known / marks / 偏好位）打包成 pool/quick_pool.json，放进仓库")
     a = ap.parse_args()
     cfg = config.load()
     db = database.connect(cfg["db_path"])
