@@ -148,6 +148,12 @@ local function Verdict(op, raw)
     local liq = (T and T.GAP_LIQ) or 2.0                   -- 实测明显好卖的那些类别的起买线（Trade.GAP_LIQ）
     local need3 = (si >= 114) and liq or GAP_OK
     local need2 = (si >= 114) and liq or ((si >= 100) and GAP_OK or GAP_BIG)
+    -- 已验证的组合才放宽保底差价；未验证/属性待确认的仍按原 2.5/3 倍，不能靠纯低价绕过验证。
+    if op.verified and RULE and tonumber(RULE.verified_gap) then
+        local vg = tonumber(RULE.verified_gap)
+        need3 = math.min(need3, vg)
+        need2 = math.min(need2, vg)
+    end
     if stars >= 3 then
         if gap < need3 then return "hesitate" end
         return op.verified and "buy" or "look"
@@ -1211,7 +1217,17 @@ local function LiveCompute(list)
             if #hots >= 2 then
                 for _, r in ipairs(hots) do
                     local price = r.e.price
-                    if price <= RULE.max_price and price <= floor * RULE.floor_ratio then
+                    local unsure = RULE.uncertain[r.label]
+                    local ok
+                    if RULE.ok then ok = RULE.ok[g.key] and RULE.ok[g.key][r.label] or false
+                    else ok = RULE.confirmed[g.key] and not unsure end
+                    local si0 = RULE.sell and RULE.sell[g.key] and RULE.sell[g.key][r.label]
+                    if si0 and si0 >= 100 and not unsure then ok = true end
+                    -- 只对已验证/实测卖得动的组合放宽价格档；未验证仍按原门槛（2026-12-20 玩家定的）。
+                    local max_price = ok and RULE.verified_max_price or RULE.max_price
+                    local floor_ratio = ok and RULE.verified_floor_ratio or RULE.floor_ratio
+                    local min_gap = ok and RULE.verified_min_gap or RULE.min_gap
+                    if price <= max_price and price <= floor * floor_ratio then
                         -- 参照物只取"价值不比自己高出 1 分以上"的热门后缀，弱后缀不能拿强后缀的挂价当目标
                         local vmap = RULE.value and RULE.value[g.key]
                         local function val(label)
@@ -1229,8 +1245,7 @@ local function LiveCompute(list)
                             for _, o in ipairs(others) do if o <= med * 10 then kept[#kept + 1] = o end end   -- 乱挂的天价不算
                         end
                         local ref = kept[1]
-                        local si0 = RULE.sell and RULE.sell[g.key] and RULE.sell[g.key][r.label]      -- 实测好卖的类别，差价要求放低
-                        if ref and ref >= price * ((si0 and si0 >= 114 and math.min(RULE.min_gap, 2.0)) or (si0 and si0 >= 100 and math.min(RULE.min_gap, 2.5)) or RULE.min_gap) then
+                        if ref and ref >= price * ((si0 and si0 >= 114 and math.min(min_gap, 2.0)) or (si0 and si0 >=100 and math.min(min_gap, 2.5)) or min_gap) then
                             local target = math.floor(ref * 0.95)
                             -- 替代品：同类型、同部位、相近等级里，对同一个职业同样好或更好的其他装备
                             local roleKey = RULE.role_key and RULE.role_key[g.key] and RULE.role_key[g.key][r.label]
@@ -1254,14 +1269,9 @@ local function LiveCompute(list)
                             end
                             local profit = math.floor(target * (1 - AH_CUT)) - price
                             if profit >= RULE.min_unit_profit then
-                                local unsure = RULE.uncertain[r.label]
-                                local ok
-                                if RULE.ok then ok = RULE.ok[g.key] and RULE.ok[g.key][r.label] or false   -- 细到"类型+角色"的验证表
-                                else ok = RULE.confirmed[g.key] and not unsure end
                                 -- 实测指数（×100）：这类货（类型 + 后缀）我们自己挂过 15 次以上才有。一次挂单卖掉的概率 ÷ 平均水平。
                                 -- 不低于平均的，当作"有成交验证"（这本来就是成交验证）；明显好卖的再加 10 分；明显难卖的压到一星。
-                                local si = RULE.sell and RULE.sell[g.key] and RULE.sell[g.key][r.label]
-                                if si and si >= 100 and not unsure then ok = true end
+                                local si = si0
                                 local parts = {}
                                 for i = 1, math.min(#kept, 5) do parts[i] = SilverText(kept[i]) end
                                 local note = string.format("%s %s，物品等级 %d%s；这件装备的地板价 %s\n同件装备其他热门后缀挂价：%s\n%s",
@@ -1317,6 +1327,11 @@ local function LiveCompute(list)
                                     + (need and (RULE.need_bonus or 5) or 0)
                                     + (multi or 0)
                                     + (star and (RULE.highlight_bonus or 15) or 0)) * 10 + 0.5) / 10
+                                -- 低总价买断倾向：便宜的一手占用资金少，加分封顶；星和最低利润仍受原规则约束。
+                                local cheapPrice, cheapBonus = RULE.cheap_price or 1000, RULE.cheap_bonus or 8
+                                if cheapBonus > 0 and price < cheapPrice then
+                                    score = score + cheapBonus * (1 - price / cheapPrice)
+                                end
                                 -- 面板的列宽有限，理由写得紧凑；完整说明在鼠标提示里
                                 local why = { unsure and "属性待确认" or (ok and "已验证" or "未验证") }
                                 if role then

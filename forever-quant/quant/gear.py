@@ -708,7 +708,12 @@ def find_by_rule(rows, s, rule, sold=None, max_price=None, prem=None):
         if len(hots) < 2:
             continue
         for r in hots:
-            if max_price and r["buyout"] > max_price:
+            unsure = r["label"] in (rule.get("uncertain") or [])
+            ok = is_confirmed(rule, key, r["label"])
+            cap_price = max_price
+            if ok and rule.get("verified_max_price"):
+                cap_price = max(cap_price or 0, rule["verified_max_price"])
+            if cap_price and r["buyout"] > cap_price:
                 continue
             # 参照物：同件装备上其他热门后缀的挂价。有角色表时只和"价值不比自己高出 comp_margin 以上"的比——
             # 一个只带精神+耐力的后缀，不能拿智力+法伤的挂价当自己的目标价。
@@ -723,7 +728,9 @@ def find_by_rule(rows, s, rule, sold=None, max_price=None, prem=None):
             med = median(others)
             others = [o for o in others if o <= med * 10]
             ref = others[0]                       # 最便宜的那个竞争者
-            if r["buyout"] > floor * rule.get("floor_ratio", 1.3) or ref < r["buyout"] * rule.get("min_gap", 3.0):
+            floor_ratio = rule.get("verified_floor_ratio", rule.get("floor_ratio", 1.3)) if ok else rule.get("floor_ratio", 1.3)
+            min_gap = rule.get("verified_min_gap", rule.get("min_gap", 3.0)) if ok else rule.get("min_gap", 3.0)
+            if r["buyout"] > floor * floor_ratio or ref < r["buyout"] * min_gap:
                 continue
             target = int(ref * 0.95)
             # 替代品：同类型、同部位、相近等级里，对同一个职业同样好或更好的其他装备
@@ -748,8 +755,6 @@ def find_by_rule(rows, s, rule, sold=None, max_price=None, prem=None):
             c = strategies.Candidate(item_id, "GEAR", r["buyout"], target, profit, profit / r["buyout"],
                                      1 - r["buyout"] / ref, 0.0, 0.0)
             c.name, c.suffix_id = r["name"], r["suffix_id"]
-            unsure = r["label"] in (rule.get("uncertain") or [])
-            ok = is_confirmed(rule, key, r["label"])
             what = {"jewelry_cloak": "首饰/披风", **WEAPON_NAME}.get(key, r["kind"])
             c.notes = [f"{what} {r['label']}，物品等级 {level}" + (f"，需求等级 {req}" if req else "")
                        + f"；这件装备的地板价 {silver(floor)}",
@@ -808,6 +813,12 @@ def find_by_rule(rows, s, rule, sold=None, max_price=None, prem=None):
             if c.highlight:
                 c.score = round(c.score + bonus, 1)
                 c.notes.insert(0, "★ 重点：好词缀叠加主属性")
+            # 低总价买断倾向：同为好机会时，便宜的一手占用资金少，优先级略高。上限由配置控制。
+            cheap_price = rule.get("cheap_price", 1000)
+            cheap_bonus = rule.get("cheap_bonus", 0)
+            if cheap_bonus and cheap_price and r["buyout"] < cheap_price:
+                c.score = round(c.score + cheap_bonus * (1 - r["buyout"] / cheap_price), 1)
+                c.notes.insert(0, f"低总价优先：{silver(r['buyout'])}，越接近 {silver(cheap_price)} 线加分越少（最多 {cheap_bonus} 分）")
             # 一句话理由（面板里直接显示）和星级
             why_parts = []
             # 面板的列宽有限，理由写得紧凑；完整说明在鼠标提示里

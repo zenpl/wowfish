@@ -204,7 +204,8 @@ def rule_lines(rule_export):
     lines = ["    rule = {"]
     for k in ("max_level", "floor_ratio", "min_gap", "twink_min_req", "twink_max_req", "max_price", "min_unit_profit",
               "effect_max_ratio", "min_roi", "hot_min_value", "comp_margin", "alt_level_range", "scarcity_bonus",
-              "premium_bonus", "effect_premium_ratio", "need_bonus", "stars_3", "stars_2", "premium_full_level", "min_level"):
+              "premium_bonus", "effect_premium_ratio", "need_bonus", "stars_3", "stars_2", "premium_full_level", "min_level",
+              "verified_max_price", "verified_floor_ratio", "verified_min_gap", "verified_gap", "cheap_price", "cheap_bonus"):
         lines.append(f"        {k} = {r[k]},")
     lines.append(f"        highlight_bonus = {r['highlight_bonus']},")
     for k in ("twink_extra", "uncertain", "confirmed"):
