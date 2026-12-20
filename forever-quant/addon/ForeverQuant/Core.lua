@@ -999,14 +999,16 @@ local sceneFish = MakeTab("蹲点钓鱼", 10, 110, function() Go(lastMode.fish) 
 local sceneDe = MakeTab("分解套利", 124, 110, function() Go(lastMode.de) end, ROW1, true)
 local sceneTrade = MakeTab("倒卖套利", 238, 110, function() Go(lastMode.trade) end, ROW1, true)
 local tabGear = MakeTab("", 10, 110, function() Go("gear") end)
--- 蓝装分两页：蓝武、蓝甲（防具，2026-11-20 加的）。是同一个页面（mode = "blue"）换一份名单，扫货 / 买入 / 上架三个开关和预算两页共用。
+-- 三页：蓝武、蓝甲（防具）、紫装（紫武+紫甲合并）。同一个页面（mode = "blue"）换名单，开关和预算共用。
 VIEWS.blue.tab = MakeTab("蓝武捡漏", 122, 104, function() ForeverQuantDB.blueKind = nil; Go("blue") end)
 VIEWS.blue.tabArmor = MakeTab("蓝甲捡漏", 228, 104, function() ForeverQuantDB.blueKind = "armor"; Go("blue") end)
 VIEWS.blue.Armor = function() return ForeverQuantDB and ForeverQuantDB.blueKind == "armor" end
-local tabRecipe = MakeTab("", 334, 110, function() Go("recipe") end)
-local tabLedger = MakeTab("买卖记录", 446, 80, function() Go("ledger") end)
-local tabTod = MakeTab("高级材料", 528, 92, function() Go("tod") end)
-local tabBiz = MakeTab("经营总览", 622, 80, function() Go("biz") end)
+VIEWS.blue.tabEpic = MakeTab("紫装捡漏", 334, 92, function() ForeverQuantDB.blueKind = "epic"; Go("blue") end)
+VIEWS.blue.Epic = function() return ForeverQuantDB and ForeverQuantDB.blueKind == "epic" end
+local tabRecipe = MakeTab("", 432, 110, function() Go("recipe") end)
+local tabLedger = MakeTab("买卖记录", 544, 80, function() Go("ledger") end)
+local tabTod = MakeTab("高级材料", 626, 92, function() Go("tod") end)
+local tabBiz = MakeTab("经营总览", 720, 80, function() Go("biz") end)
 local btnAll = StyleToggle(CreateFrame("Button", nil, frame))
 btnAll:SetSize(140, 20); btnAll:SetPoint("BOTTOMRIGHT", -400, 8)
 btnAll:SetScript("OnClick", function()
@@ -1997,12 +1999,14 @@ VIEWS.blue.Build = function()
     local ORDER = { buy = 1, look = 2, check = 3, full = 4, flop = 4, new = 4, wait = 5, off = 6, none = 7 }
     local TEXT = { new = "|cffaaaaaa待卖出|r", flop = "|cffff8040流拍多|r", buy = "|cff40ff40买|r", look = "|cff55ccff值得看|r", check = "|cffffd040待细查|r", full = "|cffaaaaaa囤够了|r",
                    wait = "|cff808080等|r", off = "|cff555555不盯|r", none = "|cff555555没货|r" }
-    local out, nBuy, nBuyArmor = {}, 0, 0
-    local armorPage = VIEWS.blue.Armor()                     -- 这次建的是蓝甲页还是蓝武页；两页的「买」数都要算（页签上各显示各的）
-    local U, kindOf = armorPage and "件" or "把", {}
+    local out, nBuy, nBuyArmor, nBuyEpic = {}, 0, 0, 0
+    local armorPage, epicPage = VIEWS.blue.Armor(), VIEWS.blue.Epic()  -- 蓝武 / 蓝甲 / 紫装（紫武+紫甲）三页；三类买数都要算给页签
+    local U, kindOf, epicOf, nEpicTotal = (armorPage or epicPage) and "件" or "把", {}, {}, 0
     local scanned = next(livePrices) ~= nil
     for _, r in ipairs(B and B.items or {}) do
         kindOf[r.name] = r.armor and true or false
+        epicOf[r.name] = r.epic and true or false
+        if r.epic then nEpicTotal = nEpicTotal + 1 end
         if P and P.blueLive then                         -- 蓝装这边自己扫到的：最新
             local e = P.blueLive[r.item_id]
             r.now, r.nowQty = e and e.price or 0, e and e.qty or 0
@@ -2036,15 +2040,22 @@ VIEWS.blue.Build = function()
             .. (op and op.reason and (op.reason .. " · ") or "")
             .. (r.who or "还没有面板数据") .. string.format(" · 日销 %.0f · 平时 %s%s", r.spd or 0, SilverText(r.typ),
                 r.recent < r.typ * 0.85 and " |cffff6060↓|r" or (r.recent > r.typ * 1.15 and " |cff40ff40↑|r" or ""))
-        if v == "buy" then if r.armor then nBuyArmor = nBuyArmor + 1 else nBuy = nBuy + 1 end end
-        if (r.armor and true or false) == armorPage then out[#out + 1] = r end
+        if v == "buy" then
+            if r.epic then nBuyEpic = nBuyEpic + 1
+            elseif r.armor then nBuyArmor = nBuyArmor + 1
+            else nBuy = nBuy + 1 end
+        end
+        local isEpic = r.epic and true or false
+        if epicPage then
+            if isEpic then out[#out + 1] = r end
+        elseif not isEpic and (r.armor and true or false) == armorPage then out[#out + 1] = r end
     end
     table.sort(out, function(a, b)
         if ORDER[a.vcode] ~= ORDER[b.vcode] then return ORDER[a.vcode] < ORDER[b.vcode] end
         if a.gap ~= b.gap then return a.gap > b.gap end
         return a.item_id < b.item_id
     end)
-    data.blueRows, data.blueBuyN, data.armorBuyN = out, nBuy, nBuyArmor
+    data.blueRows, data.blueBuyN, data.armorBuyN, data.epicBuyN = out, nBuy, nBuyArmor, nBuyEpic
     -- 第一段：我持有的蓝武，一种一行（在挂的、待挂的都算，手动买的、自动扫的、控价的都在这儿）
     local byName, info = {}, {}
     for _, r in ipairs(out) do info[r.name] = r end
@@ -2056,7 +2067,8 @@ VIEWS.blue.Build = function()
         local inHand = Lg.BagNames()
         for _, h in ipairs(ForeverQuantDB.holdings or {}) do if h.name then inHand[h.name] = (inHand[h.name] or 0) + 1 end end
         for _, lr in ipairs(Lg.rows or {}) do
-            if lr.name and Lg.IsBlue(lr.name) and kindOf[lr.name] == armorPage and (lr.status == "open" or lr.status == "held") then
+            local wantHeld = lr.name and (epicPage and epicOf[lr.name] or (not epicPage and not epicOf[lr.name] and kindOf[lr.name] == armorPage))
+            if lr.name and Lg.IsBlue(lr.name) and wantHeld and (lr.status == "open" or lr.status == "held") then
                 local q, full = lr.qty or 1, lr.qty or 1
                 if lr.status == "held" then
                     q = math.min(q, inHand[lr.name] or 0)
@@ -2100,7 +2112,7 @@ VIEWS.blue.Build = function()
         if r.vcode == "buy" or r.vcode == "look" or r.vcode == "check" then deals[#deals + 1] = r else rest[#rest + 1] = r end
     end
     local list = {}
-    list[#list + 1] = { head = string.format("|cffffd040▼ 我持有的|r  %d 种 %d %s，成本合计 %s%s", #heldRows, heldN, U, SilverText(heldCost), #heldRows == 0 and (armorPage and "（现在手里没有蓝色防具）" or "（现在手里没有蓝武）") or "") }
+    list[#list + 1] = { head = string.format("|cffffd040▼ 我持有的|r  %d 种 %d %s，成本合计 %s%s", #heldRows, heldN, U, SilverText(heldCost), #heldRows == 0 and (epicPage and "（现在手里没有紫装）" or (armorPage and "（现在手里没有蓝色防具）" or "（现在手里没有蓝武）")) or "") }
     for _, r in ipairs(heldRows) do list[#list + 1] = r end
     list[#list + 1] = { head = string.format("|cff40ff40▼ 扫到的低价货|r  %d 条%s", #deals, #deals == 0 and "（现在没有；开着「蓝装扫货」会一直盯）" or "") }
     for _, r in ipairs(deals) do list[#list + 1] = r end
@@ -2122,7 +2134,7 @@ VIEWS.blue.Build = function()
     local byId = {}
     for _, r in ipairs(out) do byId[r.item_id] = r end
     local open = ForeverQuantDB.blueOpen
-    if B and B.guide and not armorPage then                 -- 按职业整理的那张表只有武器的（防具页没有）
+    if B and B.guide and not armorPage and not epicPage then  -- 按职业整理的那张表只有武器的（防具页和紫装合并页没有）
         list[#list + 1] = { head = "|cffaaaaaa▼ 按职业看|r（点职业名展开）", headNote = "|cffaaaaaa各等级段、各种用法最好的几把；「不可交易」的是副本 / 任务 / 商人给的，和拍卖行的放一起比。开头的数字是分数|r" }
         data.blueGuideCache = data.blueGuideCache or {}
         for _, c in ipairs(B.guide) do
@@ -2160,11 +2172,23 @@ VIEWS.blue.Build = function()
     -- 别让已经有几百行蓝装数据的页面看起来像「蓝装一共 0」。
     local totalWatch = P.blueWatchN or 0
     if totalWatch <= 0 then totalWatch = #out end
-    return list, (B and string.format(armorPage and "蓝甲捡漏（蓝色防具；指数是新做的，最多给到 B 档；开关和预算与蓝武共用）· 盯 %d 件（蓝装一共 %d）· 现价%s · 预算 %s，已压 %s（A %s / B %s / C %s）"
-            or "蓝武捡漏（实验区，和绿装分开扫、分开买、分开挂）· 盯 %d 把（蓝装一共 %d）· 现价%s · 预算 %s，已压 %s（A %s / B %s / C %s）",
-        nKind, totalWatch, P.blueLive and ("是 " .. Age(P.blueLiveAt) .. "扫的") or "来自电脑端（开「蓝装扫货」或点「刷新现价」）",
-        SilverText(BG.total), SilverText(sp.all), SilverText(sp.A), SilverText(sp.B), SilverText(sp.C))
-        or "还没有蓝色武器的数据：电脑端下次分析时生成（或运行 python3 -m quant blue）。需要本机装了 DungeonsForeverGear 插件。")
+    local subtitle
+    if B then
+        local priceSrc = P.blueLive and ("是 " .. Age(P.blueLiveAt) .. "扫的") or "来自电脑端（开「蓝装扫货」或点「刷新现价」）"
+        if epicPage then
+            subtitle = string.format("紫装捡漏（紫色武器和紫色防具合并；开关和预算与蓝装共用）· 盯 %d 件（紫装一共 %d）· 现价%s · 预算 %s，已压 %s（A %s / B %s / C %s）",
+                nKind, nEpicTotal, priceSrc, SilverText(BG.total), SilverText(sp.all), SilverText(sp.A), SilverText(sp.B), SilverText(sp.C))
+        elseif armorPage then
+            subtitle = string.format("蓝甲捡漏（蓝色防具；指数是新做的，最多给到 B 档；开关和预算与蓝武共用）· 盯 %d 件（蓝装一共 %d）· 现价%s · 预算 %s，已压 %s（A %s / B %s / C %s）",
+                nKind, totalWatch, priceSrc, SilverText(BG.total), SilverText(sp.all), SilverText(sp.A), SilverText(sp.B), SilverText(sp.C))
+        else
+            subtitle = string.format("蓝武捡漏（实验区，和绿装分开扫、分开买、分开挂）· 盯 %d 把（蓝装一共 %d）· 现价%s · 预算 %s，已压 %s（A %s / B %s / C %s）",
+                nKind, totalWatch, priceSrc, SilverText(BG.total), SilverText(sp.all), SilverText(sp.A), SilverText(sp.B), SilverText(sp.C))
+        end
+    else
+        subtitle = "还没有蓝装/紫装的数据：电脑端下次分析时生成（或运行 python3 -m quant blue）。需要本机装了 DungeonsForeverGear 插件。"
+    end
+    return list, subtitle
 end
 
 function Refresh()
@@ -2176,14 +2200,14 @@ function Refresh()
         online and "|cff40ff40已连上|r" or (A and A.key and "|cffff6060没连上（自动功能都不会动）|r" or "|cffaaaaaa没有可用的按键|r")))
     tabGear:SetText(string.format("绿装捡漏 (%d)", #gearBudget))
     tabRecipe:SetText(string.format("掉落配方 (%d)", #recipes))
-    tabLedger:SetEnabled(mode ~= "ledger"); tabTod:SetEnabled(mode ~= "tod"); tabBiz:SetEnabled(mode ~= "biz"); VIEWS.blue.tab:SetEnabled(mode ~= "blue" or VIEWS.blue.Armor()); VIEWS.blue.tabArmor:SetEnabled(mode ~= "blue" or not VIEWS.blue.Armor())
+    tabLedger:SetEnabled(mode ~= "ledger"); tabTod:SetEnabled(mode ~= "tod"); tabBiz:SetEnabled(mode ~= "biz"); VIEWS.blue.tab:SetEnabled(mode ~= "blue" or VIEWS.blue.Armor() or VIEWS.blue.Epic()); VIEWS.blue.tabArmor:SetEnabled(mode ~= "blue" or not VIEWS.blue.Armor()); VIEWS.blue.tabEpic:SetEnabled(mode ~= "blue" or not VIEWS.blue.Epic())
     tabDe:SetText(string.format("今天划算的 (%d)", #deList))
     tabWatch:SetText(string.format("我常分解的 (%d)", #watches))
     tabGear:SetEnabled(mode ~= "gear"); tabRecipe:SetEnabled(mode ~= "recipe"); tabDe:SetEnabled(mode ~= "de")
     tabWatch:SetEnabled(mode ~= "watch")
     local scene = SCENE[mode]
     sceneFish:SetEnabled(scene ~= "fish"); sceneDe:SetEnabled(scene ~= "de"); sceneTrade:SetEnabled(scene ~= "trade")
-    for b, sc in pairs({ [tabGear] = "trade", [tabRecipe] = "trade", [tabLedger] = "trade", [tabTod] = "trade", [tabBiz] = "trade", [VIEWS.blue.tab] = "trade", [VIEWS.blue.tabArmor] = "trade", [tabDe] = "de", [tabWatch] = "de" }) do
+    for b, sc in pairs({ [tabGear] = "trade", [tabRecipe] = "trade", [tabLedger] = "trade", [tabTod] = "trade", [tabBiz] = "trade", [VIEWS.blue.tab] = "trade", [VIEWS.blue.tabArmor] = "trade", [VIEWS.blue.tabEpic] = "trade", [tabDe] = "de", [tabWatch] = "de" }) do
         if sc == scene then b:Show() else b:Hide() end
     end
     -- 各场景自己的开关只在自己的页签里出现
@@ -2284,7 +2308,7 @@ function Refresh()
     M.goodsBtn:Set(ForeverQuantGoods and ForeverQuantGoods.On(), "大宗")
     M.walkBtn:Set(M.walking(), "自动取信")
     if scene == "trade" then M.allBtn:Show() else M.allBtn:Hide() end
-    VIEWS.blue.tab:SetText(string.format("蓝武捡漏 (%d)", data.blueBuyN or 0)); VIEWS.blue.tabArmor:SetText(string.format("蓝甲捡漏 (%d)", data.armorBuyN or 0))
+    VIEWS.blue.tab:SetText(string.format("蓝武捡漏 (%d)", data.blueBuyN or 0)); VIEWS.blue.tabArmor:SetText(string.format("蓝甲捡漏 (%d)", data.armorBuyN or 0)); VIEWS.blue.tabEpic:SetText(string.format("紫装捡漏 (%d)", data.epicBuyN or 0))
     if mode == "blue" then
         local P, T = ForeverQuantPool, ForeverQuantTrade
         -- 这一页只放蓝装自己的开关；绿装的收起来
@@ -4420,17 +4444,19 @@ function Trade.GuardLine(name)                             -- 返回 收货线, 
         -- 还没有历史成交验证的新品，只在压价本身已经很便宜时保护，不能让普通下跌也触发。
         line = math.min(line, Trade.GUARD.lowPrice)
     end
+    line = math.max(line, math.floor(e.low / 3))               -- 2026-12-21：或低于我们最低挂价的三分之一（3倍差价）
     return line, e.low, e.open
 end
 function Trade.GuardWant(name, price, others)              -- 这个价、别人挂着 others 件：该不该收。返回 true 或 false, 原因
     local b = Trade.GuardBook()
     if b.off or not Trade.on then return false, "没开" end
-    local line = Trade.GuardLine(name)
+    local line, mine = Trade.GuardLine(name)
     if not line or price > line then return false, "没压到收货线" end
     if (others or 0) > Trade.GUARD.maxOthers then return false, "同款太多，是行情不是个别压价" end
     -- 20银及以下的低价保护单也绕过「囤够了/每种每天2件」：否则收了两件就看着更低的压单继续挂着，
     -- 我们自己的价格反而被架在上面。低价盾只受每天总额硬上限约束；高价保护仍按每种2件。
-    if price > Trade.GUARD.lowPrice and (b.names[name] or 0) >= Trade.GUARD.perName then return false, "这种货今天收够了" end
+    local lowTicket = price <= Trade.GUARD.lowPrice or (mine and price * 3 <= mine)
+    if not lowTicket and (b.names[name] or 0) >= Trade.GUARD.perName then return false, "这种货今天收够了" end
     if b.spent + price > (b.daily or Trade.GUARD.daily) then return false, "今天的总额用完了" end
     if price > GetMoney() then return false, "金币不够" end
     return true
@@ -7186,8 +7212,8 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         local B = ForeverQuantPool.Budget()
         print(string.format("|cff55ccffFQ|r 蓝装 / 配方预算 %d 金：单件上限 A 档、紫装 %s，B 档 %s，C 档 %s；配方单张 %s、合计最多 %s。",
             B.gold, SilverText(B.unit.A), SilverText(B.unit.B), SilverText(B.unit.C), SilverText(B.unitRecipe), SilverText(B.recipeCap)))
-    elseif cmd == "blue" or cmd == "armor" then            -- /fq blue 蓝武页 · /fq armor 蓝甲页
-        ForeverQuantDB.blueKind = (cmd == "armor") and "armor" or nil
+    elseif cmd == "blue" or cmd == "armor" or cmd == "epic" then  -- /fq blue 蓝武页 · /fq armor 蓝甲页 · /fq epic 紫装合并页
+        ForeverQuantDB.blueKind = (cmd == "armor" and "armor") or (cmd == "epic" and "epic") or nil
         mode, offset = "blue", 0
         frame:Show(); Refresh()
     else
