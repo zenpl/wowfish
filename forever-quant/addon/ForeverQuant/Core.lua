@@ -224,6 +224,7 @@ local function ApplyMarks(list)
         op.wantGap = wantGap
         if m == "want" then op.stars, op.verified, op.marked = op.model_stars, op.model_verified, "want"      -- 星级照模型的，不改
         elseif m == "no" then op.stars, op.verified, op.marked = 0, false, "no"
+        elseif op.guard then op.marked = "want"                             -- 保护性收货本来就是“标要”候选：不能被人工标注表覆盖成 nil
         else op.stars, op.verified, op.marked = op.model_stars, op.model_verified, nil end
         if m == "no" then drop[#drop + 1] = op else keep[#keep + 1] = op end
     end
@@ -3229,6 +3230,7 @@ function Trade.MakeReady(op, auctionID, price)
     local bait, own = Trade.Baited(op, price)
     if bait then
         if op.key then Trade.done[op.key] = true end
+        if op.guard then Trade.GuardRelease(op, price) end
         for i = #Trade.queue, 1, -1 do if Trade.queue[i] == op then table.remove(Trade.queue, i) end end
         print(string.format("|cff55ccffFQ|r |cffff8040不买|r %s：要 %s，%s。绿装超过 1 金只认自己的成交价，别人挂多贵不算数。", op.name or "?", SilverText(price),
             own and ("我们自己卖出的中位才 " .. SilverText(own)) or "这件货我们没正常卖出过"))
@@ -3258,6 +3260,7 @@ function Trade.Direct(op, best)
 end
 
 local function TradeSkip(why)
+    if Trade.cur and Trade.cur.guard then Trade.GuardRelease(Trade.cur, Trade.ready and Trade.ready.price) end
     if Trade.cur and Trade.cur.key then Trade.outcome[Trade.cur.key] = "no" end
     if Trade.cur then print(string.format("|cff55ccffFQ|r 跳过 %s：%s", Trade.cur.name or "?", why)) end
     Trade.cur, Trade.ready, Trade.state = nil, nil, "idle"
@@ -3792,7 +3795,6 @@ function Pool.Judge(e, prices)
     if guard then                                          -- 保护性收货（规则见 Trade.GUARD）：买下来按我们自己的挂价重挂
         local line, mine, nMine = Trade.GuardLine(kn.name)
         Trade.GuardCount(kn.name, low)
-        print(string.format("|cff55ccffFQ|r |cffffd040保护性收货|r %s：我们挂着 %d 件（最低 %s），有人挂 %s（收货线 %s），买下来按我们的价重挂。", kn.name, nMine, SilverText(mine), SilverText(low), SilverText(line)))
         return { item_id = kn.id, suffix_id = kn.suffix or 0, name = kn.name, strategy = "GEAR", ikey = e.ikey, key = key, guard = true,
             stars = 3, verified = true, marked = "want", wantGap = 0, isNew = true, peer = "ok",
             max_unit_price = low, target_unit_price = mine, max_quantity = 1, expected_profit = math.floor(mine * (1 - AH_CUT)) - low, score = 0,
@@ -4050,6 +4052,7 @@ Pool.frame:SetScript("OnEvent", function(_, event)
     local op = Pool.Judge(e, prices)
     if op then
         Pool.hits = Pool.hits + 1
+        if op.guard then op.guardReserved = true end                       -- Pool.Judge 已预约额度；真买到才保留，失败/超时释放
         table.insert(gearAll, 1, op)
         if gearBudget ~= gearAll then table.insert(gearBudget, 1, op) end
         ApplyMarks(gearAll); ApplyMarks(gearBudget)
@@ -4216,6 +4219,9 @@ tradeFrame:SetScript("OnUpdate", function(_, elapsed)
             print(string.format("|cff55ccffFQ|r |cff40ff40买到|r %s，花了 %s；这次开着以来共花 %s。东西在邮箱里。",
                 r.op.name or "?", SilverText(r.price), SilverText(Trade.spent)))
             if r.op.key then Trade.outcome[r.op.key] = "yes" end
+            if r.op.guard then
+                print(string.format("|cff55ccffFQ|r |cffffd040保护性收购成交|r %s，花了 %s，按我们的最低挂价保护重挂。", r.op.name or "?", SilverText(r.price)))
+            end
             if r.op.blueRow then                                     -- 这一行的现价换成下一把
                 Pool.blueLive = Pool.blueLive or {}
                 Pool.blueLive[r.op.item_id] = r.op.nextPrice and { price = r.op.nextPrice, qty = math.max(1, (r.op.count or 2) - 1) } or nil
@@ -4228,6 +4234,7 @@ tradeFrame:SetScript("OnUpdate", function(_, elapsed)
             if frame:IsShown() then Refresh() end
         elseif now - Trade.since > 6 then
             print("|cff55ccffFQ|r 没买到 " .. (r.op.name or "?") .. "（可能被别人抢先了）。")
+            if r.op.guard then Trade.GuardRelease(r.op, r.price) end
             if r.op.key then Trade.outcome[r.op.key] = "no" end
             Trade.cur, Trade.ready, Trade.state = nil, nil, "idle"
             if frame:IsShown() then Refresh() end
@@ -4512,6 +4519,16 @@ end
 function Trade.GuardCount(name, price)
     local b = Trade.GuardBook()
     b.spent, b.names[name] = b.spent + price, (b.names[name] or 0) + 1
+end
+function Trade.GuardRelease(op, price)                    -- 没买到/超时：撤销候选阶段的额度预约，不把意向当已收购
+    if not (op and op.guard and op.guardReserved) then return end
+    op.guardReserved = nil
+    local b = ForeverQuantDB and ForeverQuantDB.guard
+    if not b or b.day ~= date("%Y%m%d") then return end
+    price = tonumber(price or op.max_unit_price) or 0
+    b.spent = math.max(0, (b.spent or 0) - price)
+    local n = (b.names[op.name] or 0) - 1
+    b.names[op.name] = n > 0 and n or nil
 end
 -- 记一笔"我们挂着的货被人压价了"（只读，送到电脑端：python -m quant guard 看被压得多频繁、多深）。同一种货同一个价半小时只记一次
 function Trade.GuardSee(name, id, price)
