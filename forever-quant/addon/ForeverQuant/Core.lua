@@ -4390,14 +4390,16 @@ function Trade.PostOrder(holdings)
     return out
 end
 -- 保护性收货：我们正挂着某种货的时候，别人把同款压得很低 -> 买下来按我们的价重挂（本身要有得赚，顺便护住价）。
---   1. 只对我们正挂着、且自己正常卖出过 3 次以上的货
+--   1. 只对我们正挂着的货；自己正常卖出过 3 次以上的照旧按下方比例收
+--      尚未卖出过 3 次的：只保护“20银及以下的低价压单”，且不高于我们最低挂价的75% / 73% / 66%
 --   2. 对方的价不高于我们最低挂价的 75% / 73% / 66%（买下后手里同款是 2 / 3 / 4 件以上）。这几个数是按实测算的：
 --      自己多挂一件同款，一次挂单卖掉的概率降到 49% / 42% / 28%，算上流拍降价和抽成，低于这条线才有 15% 以上的赚头
 --   3. 别人的同款挂单不超过 2 件（多了是行情在跌，不是个别压价）
 --   4. 每种货每天最多收 2 件，每天总共最多花 Trade.GUARD.daily（/fq guard 金数 改；/fq guard off 关）
 -- 跟「自动买入」的开关走。浅压价不管：它只抢走一个买家，买下来反而多压一件还不赚。
 -- 2026-11-18 玩家要收得更狠、集中在好卖的货上：每天总额 10 金 -> 20 金；每种每天还是 2 件（多收同一种就是压货）（这里收的本来就只限卖出过 3 次以上的货）。
-Trade.GUARD = { frac = { 0.75, 0.73, 0.66 }, minSold = 3, maxOthers = 2, perName = 2, daily = 200000 }
+-- 2026-12-20 玩家：自己在卖的东西，别人挂出很低的、接近底价的压价单（主要是指20银以下），也应保护性收购。
+Trade.GUARD = { frac = { 0.75, 0.73, 0.66 }, minSold = 3, lowPrice = 2000, maxOthers = 2, perName = 2, daily = 200000 }
 function Trade.GuardBook()                                 -- 今天收了多少（跨天清零）
     local today = date("%Y%m%d")
     local b = ForeverQuantDB.guard
@@ -4406,9 +4408,14 @@ function Trade.GuardBook()                                 -- 今天收了多少
 end
 function Trade.GuardLine(name)                             -- 返回 收货线, 我们的最低挂价, 我们挂着几件；不适用返回 nil
     local e = name and Trade.Stock()[name]
-    if not e or (e.open or 0) < 1 or not e.low or e.ever < Trade.GUARD.minSold then return nil end
+    if not e or (e.open or 0) < 1 or not e.low then return nil end
     local f = Trade.GUARD.frac[math.min(3, math.max(1, e.have))]
-    return math.floor(e.low * f), e.low, e.open
+    local line = math.floor(e.low * f)
+    if e.ever < Trade.GUARD.minSold then
+        -- 还没有历史成交验证的新品，只在压价本身已经很便宜时保护，不能让普通下跌也触发。
+        line = math.min(line, Trade.GUARD.lowPrice)
+    end
+    return line, e.low, e.open
 end
 function Trade.GuardWant(name, price, others)              -- 这个价、别人挂着 others 件：该不该收。返回 true 或 false, 原因
     local b = Trade.GuardBook()
@@ -4511,9 +4518,10 @@ function Trade.GuardReport(arg)
     elseif tonumber(arg) then b.daily = math.floor(tonumber(arg) * 10000) end
     local n = 0
     for _, c in pairs(b.names) do n = n + c end
-    print(string.format("|cff55ccffFQ|r 保护性收货：%s。今天收了 %d 件，花了 %s（每天上限 %s，每种货最多 %d 件）。只收：我们正挂着、自己卖出过 %d 次以上、对方压到我们挂价 %d%% 以下（手里同款多了线更低）、别人同款不超过 %d 件的。/fq guard on|off|金数",
+    print(string.format("|cff55ccffFQ|r 保护性收货：%s。今天收了 %d 件，花了 %s（每天上限 %s，每种货最多 %d 件）。只收：我们正挂着的同款，对方压到我们挂价 %d%% 以下（手里同款多了线更低）、别人同款不超过 %d 件；未卖出过 %d 次的新品还要求压价不高于 %s。自己卖过 %d 次以上的高价货照旧保护。/fq guard on|off|金数",
         b.off and "|cffff6060关着|r" or (Trade.on and "|cff40ff40开着|r" or "跟着「自动买入」，现在没开"), n, SilverText(b.spent), SilverText(b.daily or Trade.GUARD.daily),
-        Trade.GUARD.perName, Trade.GUARD.minSold, math.floor(Trade.GUARD.frac[1] * 100 + 0.5), Trade.GUARD.maxOthers))
+        Trade.GUARD.perName, math.floor(Trade.GUARD.frac[1] * 100 + 0.5), Trade.GUARD.maxOthers, Trade.GUARD.minSold,
+        SilverText(Trade.GUARD.lowPrice), Trade.GUARD.minSold))
 end
 -- 进过货却一件没卖出去的不再加仓：经手过（手里有、挂过）而从没正常卖出过的货不算"验证过"；
 -- 从没经手过的新货算通过（评分说该买就先买一件试，之后要等它卖掉才接着买）。ForeverQuantDB.buyNew = true 时不设这个限制。
