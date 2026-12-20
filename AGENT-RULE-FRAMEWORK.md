@@ -95,9 +95,29 @@
 - 每次智能运行写机器策略 + 人类摘要；变更、发生原因和过期时间可追踪。
 - 结构性改动仍需改代码、跑测试、本地提交；不是策略文件能做的动作。
 
+## 可移植接入：任何有智能的机器都能当策略提供者
+
+框架不绑定 DSH、不绑定本机 Windows 定时任务。这台机器上的每小时会话只是 **adapter 之一**；真正协议是 `agent_policy.json` + `quant.agentpolicy` + `ForeverQuantAgentPolicy` 消费点。另一个有推理能力的机器/供应商只要能读上下文并写出这个 JSON，就能接入，无需运行本机调度器代码。
+
+### 接入步骤（其他机器）
+
+1. **只读上下文**：挂载/同步项目目录，或通过 SSH/共享盘读取 `forever-quant/data/market.sqlite`、`logs/analysis.log`、`logs/agent-market-review.md`、`forever-quant/addon/ForeverQuantData/Recommendations.lua` 等。上下文位置是相对的，不要求固定盘符。
+2. **生成标准策略**：按 `forever-quant/agent_policy.schema.json` 写候选 JSON，保留版本、生成时间、过期时间、规则原因/假设/复盘时间。实验编号等元数据可选。
+3. **本地校验**：`python -m quant.agentpolicy check <proposed.json>`（纯 Python 标准库，可先在其他机器运行）。非法/过期条目会被过滤并报告。
+4. **原子安装**：在交易主机执行 `python -m quant.agentpolicy install <proposed.json>`。它校验 schema，拒绝 `generated_at` 早于当前策略的旧快照，避免多个智能体写回时“旧文件覆盖新文件”，再原子替换。默认写入 `forever-quant/data/agent_policy.json`；可用环境变量 `FQ_AGENT_POLICY` 指定共享目录路径。
+5. **导出并上线**：交易主机运行 `cd forever-quant; python -m quant gear` 重新生成 Recommendations，再由本机 adapter 复制到游戏 AddOns 目录并安全 `/reload`。如果远端机器无法访问游戏，只需把通过 `check` 的候选 JSON 交给目标主机/共享盘，由目标主机 adapter 负责 install→export→reload。
+
+### 写入者约定
+
+- 生产环境同一时刻只应有一个“策略提供者”持有写权限；其他智能体可作为只读评审/建议者，提交不同候选文件由 adapter 决定应用。
+- 文件落盘采用原子替换；`generated_at` 单调递增；过期靠 `expires_at`，不靠删除进程。不要并发直接改 `Recommendations.lua`，它是生成文件。
+- 跨主机传输 JSON 只传数据，不传可执行代码；任何新动作必须先在目标规则层实现并通过测试，远端智能只能使用已公布的 action 白名单。
+- 适配器接口固定为：`check → install → export (quant gear) → sync/reload`。更换模型、调度器、操作系统或传输方式不需要改 `agentpolicy.py` 的校验逻辑，也不需要改游戏内消费逻辑。
+
 ## 实现位置
 
 - 机器策略校验/导出：`forever-quant/quant/agentpolicy.py`
+- 可交换 schema：`forever-quant/agent_policy.schema.json`
 - 导出注入：`forever-quant/quant/export_lua.py`、`quant/__main__.py`
 - 游戏消费：`forever-quant/addon/ForeverQuant/Core.lua`（`ForeverQuantAgent`）
 - 测试：`forever-quant/tests/test_agentpolicy.py`

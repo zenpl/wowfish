@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ForeverQuant Agent Policy v1",
+  "type": "object",
+  "required": ["version", "rules"],
+  "properties": {
+    "version": {"const": 1},
+    "generated_at": {"type": "integer"},
+    "expires_at": {"type": ["integer", "null"]},
+    "notes": {"type": "string", "maxLength": 500},
+    "rules": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "required": ["item_id", "action"],
+        "properties": {
+          "item_id": {"type": "integer", "minimum": 1},
+          "suffix_id": {"type": "integer"},
+          "name": {"type": "string"},
+          "action": {"enum": ["skip", "watch", "boost", "control", "approve"]},
+          "score_delta": {"type": "number", "minimum": -30, "maximum": 30},
+          "max_unit_price": {"type": "integer", "minimum": 1},
+          "expires_at": {"type": "integer"},
+          "reason": {"type": "string", "maxLength": 300},
+          "experiment_id": {"type": "string", "maxLength": 60},
+          "hypothesis": {"type": "string", "maxLength": 300},
+          "review_at": {"type": "integer"}
+        }
+      }
+    }
+  }
+}

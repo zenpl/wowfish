@@ -1,7 +1,10 @@
 import json
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from quant import agentpolicy
 
@@ -37,6 +40,21 @@ class AgentPolicyTests(unittest.TestCase):
         self.assertIn('"control"', agentpolicy.lua(got))
         self.assertEqual([r["item_id"] for r in agentpolicy.load(p, now=401)["rules"]], [43, 46])
         self.assertEqual(agentpolicy.load(p, now=501)["rules"], [])
+
+    def test_cli_install_and_reject_stale_snapshot(self):
+        src = self.write({"version": 1, "generated_at": 200, "rules": [{"item_id": 42, "action": "watch"}]})
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        dst = Path(d.name) / "active.json"
+        with patch.object(agentpolicy, "POLICY", dst):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(agentpolicy.main(["check", str(src)]), 0)
+                self.assertEqual(agentpolicy.main(["install", str(src)]), 0)
+                self.assertEqual(agentpolicy.load()["rules"][0]["item_id"], 42)
+            old = self.write({"version": 1, "generated_at": 100, "rules": [{"item_id": 77, "action": "skip"}]})
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(agentpolicy.main(["install", str(old)]), 3)
+            self.assertEqual(agentpolicy.load()["rules"][0]["item_id"], 42)
 
 
 if __name__ == "__main__":

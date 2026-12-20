@@ -10,11 +10,13 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-POLICY = ROOT / "data" / "agent_policy.json"
+POLICY = Path(os.environ.get("FQ_AGENT_POLICY") or (ROOT / "data" / "agent_policy.json"))
 
 
 def load(path=None, now=None):
@@ -106,3 +108,56 @@ def lua(v):
     if isinstance(v, dict):
         return "{ " + ", ".join(f"[{lua(str(k))}] = {lua(x)}" for k, x in v.items() if x is not None) + " }"
     return "nil"
+
+
+def main(argv=None):
+    """Portable host/agent boundary: validate a proposed policy or print the active policy.
+
+    Usage:
+      python -m quant.agentpolicy check path/to/proposed.json
+      python -m quant.agentpolicy current
+    Exit code 0 on success, 2 on bad JSON/schema. Does not modify anything.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) == 2 and args[0] == "check":
+        try:
+            raw = json.loads(Path(args[1]).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"invalid json: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(raw, dict) or raw.get("version") != 1 or not isinstance(raw.get("rules"), list):
+            print("invalid policy: need version=1 and rules list", file=sys.stderr)
+            return 2
+        clean = load(args[1])
+        print(json.dumps(clean, ensure_ascii=False, indent=2))
+        print(f"valid rules: {len(clean.get('rules') or [])} (invalid/expired entries ignored)", file=sys.stderr)
+        return 0
+    if len(args) == 2 and args[0] == "install":
+        try:
+            raw = json.loads(Path(args[1]).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"invalid json: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(raw, dict) or raw.get("version") != 1 or not isinstance(raw.get("rules"), list):
+            print("invalid policy: need version=1 and rules list", file=sys.stderr)
+            return 2
+        clean = load(args[1])
+        current = load()
+        if int(clean.get("generated_at") or 0) < int(current.get("generated_at") or 0):
+            print("stale policy: generated_at older than current; not installed", file=sys.stderr)
+            return 3
+        POLICY.parent.mkdir(parents=True, exist_ok=True)
+        tmp = POLICY.with_name(POLICY.name + ".tmp")
+        tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, POLICY)
+        print(f"installed {len(clean.get('rules') or [])} valid rules to {POLICY}")
+        return 0
+    if args == ["current"]:
+        print(json.dumps(load(), ensure_ascii=False, indent=2))
+        return 0
+    print("usage: python -m quant.agentpolicy check <policy.json> | install <policy.json> | current", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
