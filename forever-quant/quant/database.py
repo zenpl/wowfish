@@ -64,6 +64,10 @@ def connect(path):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
+    # 大表 GROUP BY / 排序需要临时 B-tree；某些宿主把 SQLite 临时目录指到不可用的位置，
+    # 会报 "unable to open database file"（2026-12-21 07:11 gear 实测校准曾因此整段失败）。
+    # 本库的中间结果很小（万行级），改用内存临时表，避免依赖系统 TEMP。
+    db.execute("PRAGMA temp_store=MEMORY")
     db.executescript(SCHEMA)
     return db
 

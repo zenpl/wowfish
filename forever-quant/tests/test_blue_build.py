@@ -77,7 +77,7 @@ class EpicWatch(unittest.TestCase):
 
     def test_slow_high_price_epic_is_watched_but_never_bought(self):
         s = blue.snipe([self.IT], need={1: {"need": 0}})
-        self.assertEqual(s[1], ("高价紫装", int(7900000 * 0.45), 7900000, "C", True))
+        self.assertEqual(s[1], ("高价紫装", int(7900000 * 0.50), 7900000, "C", True))
         s = blue.snipe([dict(self.IT, armor=True)], need={})          # 面板没读到的紫甲（神像、圣契）也盯
         self.assertTrue(s[1][4])
 

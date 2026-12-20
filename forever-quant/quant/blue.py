@@ -180,7 +180,7 @@ def high_armor(it):
     return bool(it.get("armor") and (it.get("epic") or (it.get("req") or 0) >= HIGH_REQ))
 
 
-SWEEP_FRAC = {"A": 0.60, "B": 0.55, "C": 0.45}
+SWEEP_FRAC = {"A": 0.65, "B": 0.60, "C": 0.50}   # 2026-12-21 在售太少：各档买价线小幅提高5个百分点
 
 
 def sweep_tier(it, need):
@@ -203,7 +203,7 @@ def nobuy(it, nobuy_typ=EPIC_NOBUY_TYP):
     return bool(it.get("epic") and (it.get("typ") or 0) >= nobuy_typ)
 
 
-def snipe(items, watch=(), need=None, min_typ=10000, epic_watch_typ=EPIC_WATCH_TYP, nobuy_typ=EPIC_NOBUY_TYP):
+def snipe(items, watch=(), need=None, min_typ=8000, epic_watch_typ=EPIC_WATCH_TYP, nobuy_typ=EPIC_NOBUY_TYP):
     """挑出要在快扫里盯"超低价单"的蓝色武器：{物品ID: (类别, 买入线, 参照卖价, 档位)}。
     档位见 sweep_tier；你点名的（watch）至少算 B 档。平时最低价不到 1 金的不盯（赚头太薄）。
     买入线 = 参照卖价 × 这一档的折扣；参照卖价取"一周最低价中位"、"最近一天"、"此刻全部挂单的中位价"里最低的。

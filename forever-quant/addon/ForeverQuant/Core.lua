@@ -3395,7 +3395,7 @@ local POOL_MIN_STARS, POOL_GAP, POOL_MIN_PROFIT = 2, 2.0, 1500        -- 进池�
 --   C 档：一般              —— 单把最多 2.5 金，45%（只收特别便宜的）
 -- 预算是累计封顶的：C 档合计不超过 5 金，B + C 不超过 15 金，全部加起来不超过 30 金。低档的额度用不完，高档可以用；反过来不行。
 -- 只算插件自动扫进来、还没卖掉的蓝武（待上架、在售、去向不明）；你手动买的和控价的货不占这个预算。
-Pool.BUDGET = { gold = -1, total = 0, cum = { C = 0, B = 0, A = 0 }, unit = { A = 80000, B = 50000, C = 25000 }, unitEpic = 500000, unitHigh = 500000, recipeCap = 200000, frac = { A = 0.60, B = 0.55, C = 0.45 } }
+Pool.BUDGET = { gold = -1, total = 0, cum = { C = 0, B = 0, A = 0 }, unit = { A = 80000, B = 50000, C = 25000 }, unitEpic = 500000, unitHigh = 500000, recipeCap = 200000, frac = { A = 0.65, B = 0.60, C = 0.50 } }
 -- 预算是在「蓝装捡漏」页的输入框里填的（金），存盘里记着；默认 30 金。各档的累计上限按比例跟着变：C 占 1/6，B + C 占一半，其余归 A。
 function Pool.SetBudget(gold)
     gold = math.max(0, math.floor(tonumber(gold) or 30))
@@ -3813,7 +3813,7 @@ function Pool.Judge(e, prices)
         -- 蓝武的价值看一周的价格记录，不看此刻的同款：两把都挂得便宜是两次机会，不是"它就值这个价"；挂价也不跟着同款往上抬
         op.peer = "weak"
         -- 高价紫装（电脑端标了 nobuy）：只提醒不买，预算够也不买（玩家 2026-12-11：「高价紫装盯住不买，我来定规则」）
-        op.blueAuto = (kn.others or 0) >= (kn.careful and 3 or 2) and not kn.ctl and not kn.nobuy
+        op.blueAuto = (kn.others or 0) >= (kn.careful and 2 or 2) and not kn.ctl and not kn.nobuy
         op.ctlBuy = kn.ctl and true or nil                           -- 控价的货：收货线以下的买掉（有件数上限）
         op.reason = string.format("|cff0070dd%s（%s）|r 另 %d 件的中位价 %s，这件只有它的 %d%%%s", kn.recipe and "掉落配方" or kn.armor and "蓝色防具" or "蓝色武器", kn.blue, kn.others or 0, SilverText(kn.target), math.floor(low * 100 / kn.target + 0.5),
             (kn.nobuy and " · 高价紫装，只提醒不买") or (not op.blueAuto and " · 可比的太少，只提醒") or (not kn.ctl and select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) and (" · " .. select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) .. "，只提醒")) or "")

@@ -79,11 +79,11 @@ class SnipeTest(unittest.TestCase):
     def test_high_armor_is_bought_more_carefully(self):
         """玩家 2026-12-01：高级防具（40 级以上的蓝甲、所有紫甲）可以买，但要更谨慎——按最严的 45% 折扣，一天卖不到 2 件的不盯。"""
         nd = {1: {"need": 3}}
-        self.assertEqual(blue.snipe([dict(self.IT, req=39)], need=nd)[1][1], int(30000 * 0.55))
-        self.assertEqual(blue.snipe([dict(self.IT, req=45)], need=nd)[1][1], int(30000 * 0.45))
-        self.assertEqual(blue.snipe([dict(self.IT, req=30, epic=True)], need=nd)[1][1], int(30000 * 0.45))
+        self.assertEqual(blue.snipe([dict(self.IT, req=39)], need=nd)[1][1], int(30000 * 0.60))
+        self.assertEqual(blue.snipe([dict(self.IT, req=45)], need=nd)[1][1], int(30000 * 0.50))
+        self.assertEqual(blue.snipe([dict(self.IT, req=30, epic=True)], need=nd)[1][1], int(30000 * 0.50))
         self.assertEqual(blue.snipe([dict(self.IT, req=45, spd=1.5)], need=nd), {})
-        self.assertEqual(blue.snipe([dict(self.IT, req=45, armor=False)], need=nd)[1][1], int(30000 * 0.60))      # 武器不受影响
+        self.assertEqual(blue.snipe([dict(self.IT, req=45, armor=False)], need=nd)[1][1], int(30000 * 0.65))      # 武器不受影响
 
 
 class FakeVendors:
