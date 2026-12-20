@@ -55,6 +55,16 @@ def load(path=None, now=None):
                 continue
         if r.get("name"):
             out["name"] = str(r["name"])
+        # 实验元数据只用于下一轮复盘，不参与交易判断。
+        if r.get("experiment_id"):
+            out["experiment_id"] = str(r["experiment_id"])[:60]
+        if r.get("hypothesis"):
+            out["hypothesis"] = str(r["hypothesis"])[:300]
+        if r.get("review_at") is not None:
+            try:
+                out["review_at"] = int(float(r["review_at"]))
+            except (TypeError, ValueError):
+                pass
         if r.get("action") == "boost":
             try:
                 delta = float(r.get("score_delta") or 0)

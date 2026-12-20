@@ -24,13 +24,16 @@ class AgentPolicyTests(unittest.TestCase):
             {"item_id": 43, "action": "boost", "score_delta": 999},
             {"item_id": 44, "action": "skip", "expires_at": 5},
             {"item_id": 45, "action": "nonsense"},
-            {"item_id": 46, "name": "灰色绿装", "action": "approve", "max_unit_price": 2500, "reason": "成交证据支持"},
+            {"item_id": 46, "name": "灰色绿装", "action": "approve", "max_unit_price": 2500,
+             "reason": "成交证据支持", "experiment_id": "E1", "hypothesis": "验证后能卖掉", "review_at": 400},
             {"item_id": 47, "action": "approve"},  # 没有价格上限的放行无效
         ]})
         got = agentpolicy.load(p, now=100)
         self.assertEqual([(r["item_id"], r["action"]) for r in got["rules"]], [(42, "control"), (43, "boost"), (46, "approve")])
         self.assertEqual(got["rules"][1]["score_delta"], 30.0)
         self.assertEqual(got["rules"][2]["max_unit_price"], 2500)
+        self.assertEqual(got["rules"][2]["experiment_id"], "E1")
+        self.assertEqual(got["rules"][2]["review_at"], 400)
         self.assertIn('"control"', agentpolicy.lua(got))
         self.assertEqual([r["item_id"] for r in agentpolicy.load(p, now=401)["rules"]], [43, 46])
         self.assertEqual(agentpolicy.load(p, now=501)["rules"], [])
