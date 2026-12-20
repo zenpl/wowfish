@@ -42,8 +42,10 @@ class AdaptiveCap(unittest.TestCase):
     def test_never_grows_if_the_pool_did_not_fill_the_target(self):
         self.assertEqual(self.tune(80, 0.5, n=40)[0], 80)
 
-    def test_never_exceeds_available_favorite_slots(self):
-        self.assertEqual(self.tune(60, 0.5, fav=58)[0], 58)
+    def test_can_exceed_available_favorite_slots_up_to_100(self):
+        # 2026-12-21 玩家要求：favCap 只有42/74 时也不再锁死池子；最高100，多出的部分逐件轮查。
+        self.assertEqual(self.tune(100, 0.5, fav=58)[0], 100)
+        self.assertEqual(self.tune(96, 0.5, fav=74)[0], 100)
 
 
 if __name__ == "__main__":

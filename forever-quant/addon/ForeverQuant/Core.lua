@@ -3399,12 +3399,12 @@ function Pool.BudgetOk(tier, price, epic, recipe, careful)
     return true
 end
 local BLUE_FRAC = 0.6                                                -- 蓝武：现价不超过"其它挂单中位价"的几成才提醒
-local POOL_MIN_TARGET, POOL_MAX = 3000, 100                          -- 能卖的价低于这个数的不进池（赚头太薄）；池子最多几件（不超过偏好位，一次批量查完）；绿装蓝装合在一起算
--- 快扫池动态目标：单轮从一批快扫的实测耗时反馈，快就小幅加，慢/超时就减；受客户端实际可用偏好位数限制。
--- 目标不是“越大越好”：总量只服务把一轮稳定压在约 1.5~2.5 秒，避免池子涨到 100+ 后拖慢买卖主循环。
+local POOL_MIN_TARGET, POOL_MAX = 3000, 100                          -- 能卖的价低于这个数的不进池（赚头太薄）；池子最多100件（玩家2026-12-21定的硬上限）
+-- 快扫池动态目标：单轮从一批快扫的实测耗时反馈，快就小幅加，慢/超时就减。
+-- 玩家要求突破实际偏好位（曾只有42/74）的上限：目标最高100；超出偏好位的部分用逐件轮查，不让 favCap 锁死池子总量。
 Pool.CAP_MIN, Pool.CAP_STEP, Pool.CAP_FAST, Pool.CAP_SLOW = 24, 4, 1.5, 2.5
 function Pool.HardCap()
-    return math.max(Pool.CAP_MIN, math.min(POOL_MAX, tonumber(ForeverQuantDB and ForeverQuantDB.favCap) or POOL_MAX))
+    return POOL_MAX
 end
 function Pool.TargetCap()
     local db = ForeverQuantDB or {}
@@ -3483,8 +3483,8 @@ function Pool.Build()
         end
     end
     table.sort(list, function(a, b)
-        if a.want ~= b.want then return a.want > b.want end
         if a.mine ~= b.mine then return a.mine > b.mine end
+        if a.want ~= b.want then return a.want > b.want end
         if a.sell ~= b.sell then return a.sell > b.sell end
         if a.margin ~= b.margin then return a.margin > b.margin end
         return a.kn.id < b.kn.id
@@ -3508,12 +3508,17 @@ function Pool.Build()
     end)
     local cap = Pool.TargetCap()
     Pool.cap = cap                                                         -- 给 /fq selfcheck 和面板读；随单轮耗时动态调整
-    local nb = math.min(#blues, math.max(Pool.BLUE_SLOTS, cap - #list), cap)
-    local ng = math.min(#list, cap - nb)
-    nb = math.min(#blues, cap - ng)
+    -- 正挂着的绿装必须在每一轮快扫里，保护性收货才能在日常被压价时也看得见。
+    -- 以前蓝装先拿满40个位子；cap 降到42时绿装只剩2位，大多数在挂绿装永远轮不到。
+    local must = 0
+    for _, e in ipairs(list) do if e.mine > 0 then must = must + 1 end end
+    local capacity = math.max(cap, must)
+    local nb = math.min(#blues, math.max(0, capacity - must), math.max(Pool.BLUE_SLOTS, capacity - #list))
+    local ng = math.min(#list, capacity - nb)
     for i = #list, ng + 1, -1 do list[i] = nil end
     for i = 1, nb do list[#list + 1] = blues[i] end
     Pool.nGreen, Pool.nBlue = ng, nb
+    Pool.nHeld = must
     return list
 end
 function Pool.Size() return #Pool.Build() end
@@ -4423,7 +4428,9 @@ function Trade.GuardWant(name, price, others)              -- 这个价、别人
     local line = Trade.GuardLine(name)
     if not line or price > line then return false, "没压到收货线" end
     if (others or 0) > Trade.GUARD.maxOthers then return false, "同款太多，是行情不是个别压价" end
-    if (b.names[name] or 0) >= Trade.GUARD.perName then return false, "这种货今天收够了" end
+    -- 20银及以下的低价保护单也绕过「囤够了/每种每天2件」：否则收了两件就看着更低的压单继续挂着，
+    -- 我们自己的价格反而被架在上面。低价盾只受每天总额硬上限约束；高价保护仍按每种2件。
+    if price > Trade.GUARD.lowPrice and (b.names[name] or 0) >= Trade.GUARD.perName then return false, "这种货今天收够了" end
     if b.spent + price > (b.daily or Trade.GUARD.daily) then return false, "今天的总额用完了" end
     if price > GetMoney() then return false, "金币不够" end
     return true
@@ -4518,10 +4525,10 @@ function Trade.GuardReport(arg)
     elseif tonumber(arg) then b.daily = math.floor(tonumber(arg) * 10000) end
     local n = 0
     for _, c in pairs(b.names) do n = n + c end
-    print(string.format("|cff55ccffFQ|r 保护性收货：%s。今天收了 %d 件，花了 %s（每天上限 %s，每种货最多 %d 件）。只收：我们正挂着的同款，对方压到我们挂价 %d%% 以下（手里同款多了线更低）、别人同款不超过 %d 件；未卖出过 %d 次的新品还要求压价不高于 %s。自己卖过 %d 次以上的高价货照旧保护。/fq guard on|off|金数",
+    print(string.format("|cff55ccffFQ|r 保护性收购：%s。今天收了 %d 件，花了 %s（每天上限 %s）。只收：我们正挂着的同款，对方压到我们挂价 %d%% 以下（手里同款多了线更低）、别人同款不超过 %d 件；未卖出过 %d 次的新品要求压价不高于 %s；%s及以下的低价保护不受「囤够了」和每种%d件限制，只受每日总额限制；其余高价保护每种最多%d件。自己卖过 %d 次以上的高价货照旧保护。/fq guard on|off|金数",
         b.off and "|cffff6060关着|r" or (Trade.on and "|cff40ff40开着|r" or "跟着「自动买入」，现在没开"), n, SilverText(b.spent), SilverText(b.daily or Trade.GUARD.daily),
-        Trade.GUARD.perName, math.floor(Trade.GUARD.frac[1] * 100 + 0.5), Trade.GUARD.maxOthers, Trade.GUARD.minSold,
-        SilverText(Trade.GUARD.lowPrice), Trade.GUARD.minSold))
+        math.floor(Trade.GUARD.frac[1] * 100 + 0.5), Trade.GUARD.maxOthers, Trade.GUARD.minSold,
+        SilverText(Trade.GUARD.lowPrice), SilverText(Trade.GUARD.lowPrice), Trade.GUARD.perName, Trade.GUARD.perName, Trade.GUARD.minSold))
 end
 -- 进过货却一件没卖出去的不再加仓：经手过（手里有、挂过）而从没正常卖出过的货不算"验证过"；
 -- 从没经手过的新货算通过（评分说该买就先买一件试，之后要等它卖掉才接着买）。ForeverQuantDB.buyNew = true 时不设这个限制。
@@ -5272,9 +5279,9 @@ Pricing.frame:SetScript("OnEvent", function()
         guard = k > 0
         if guard then ref = ref or Pricing.Anchor(c.h) end
     end
-    -- 上架时顺手买压价单，买到的又成了待上架、轮到它定价时再买两件——没有上限就会滚雪球
-    -- （2026-11-22 早上 45 分钟里这样买进 45 张「公式：附魔手套 - 高级草药学」）。同一种手里加挂着的已有 3 件就不再买；清仓的货不买。
-    if k > 0 and (Pricing.Dumping(c.h) or Pricing.Stocked(c.h) >= 3) then k, guard = 0, false end
+    -- 上架时顺手买压价单：普通“标错单”仍受每种3件限制，防止滚雪球（2026-11-22 曾 45 分钟买进45张同款配方）。
+    -- 但保护性收购不受“手里已有3件”限制：已经压着货还放任更低的压价单留在场上，只会把我们的挂价架在上面。
+    if k > 0 and (Pricing.Dumping(c.h) or (not guard and Pricing.Stocked(c.h) >= 3)) then k, guard = 0, false end
     if k > 0 then
         for i = 1, k do
             local info = infos[i]
