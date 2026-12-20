@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 from . import backtest, collector, config, database, disenchant, export_lua, gear, goods, inbox, ledger, questiedb, risk, strategies, tod, watch, wave, blue as bluemod
-from . import realized as real, guard, tags, news, blueguide, specrule, bluearmor
+from . import realized as real, guard, tags, news, blueguide, specrule, bluearmor, agentpolicy
 from .config import gold
 
 
@@ -107,7 +107,7 @@ def cmd_scan(cfg, db, a):
                     o.quantity, o.expected_profit, c.score))
     db.commit()
     names = {o.cand.item_id: database.item_name(db, o.cand.item_id) for o in orders}
-    path = export_lua.export(orders, names, market, now, snap["captured_at"])
+    path = export_lua.export(orders, names, market, now, snap["captured_at"], agent=agentpolicy.load())
     print_orders(orders, names, left)
     print(f"\n已写入插件数据: {path}\n游戏里 /reload 后输入 /fq 查看。买之前必须在拍卖行核对实时价格。")
     print("Prices from AHledger — https://ahledger.com")
@@ -342,6 +342,7 @@ def cmd_gear(cfg, db, a):
     path = export_lua.export(all_orders, names, cfg["market"]["id"], int(time.time()), cur["scanned_at"],
                              recipes=recs, ah_cut=cfg["strategy"]["ah_cut"], disenchant=de_ops[:200], watch=watches,
                              rule=rule_export, de=de_export, tod=_tod(cfg, db, snap), blue=_blue(cfg, db, snap), wave=wave.load(),
+                             agent=agentpolicy.load(),
                              prices={i: q for i, q in db.execute(
                                  "SELECT item_id, min_buyout FROM quotes WHERE snapshot_id=? AND min_buyout>0 AND sold_per_day>=1",
                                  (snap["id"],))} if snap else None)

@@ -1,0 +1,90 @@
+"""把定时复盘 agent 的机器指令读入交易数据（不是只写给人看的 Markdown）。
+
+输入：data/agent_policy.json
+  version, generated_at, expires_at, notes
+  rules: [{item_id, suffix_id, name, action, score_delta, expires_at, reason}]
+    action = "skip"（不买）、"watch"（只观察）、"boost"（只提高排序分）、"control"（持有期间按控盘保护）
+  顶层 expires_at 过去的整份策略自动作废；单条 expires_at 可选。
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+POLICY = ROOT / "data" / "agent_policy.json"
+
+
+def load(path=None, now=None):
+    path = Path(path or POLICY)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"version": 1, "generated_at": 0, "rules": []}
+    if not isinstance(raw, dict) or raw.get("version") != 1:
+        return {"version": 1, "generated_at": 0, "rules": []}
+    now = time.time() if now is None else now
+    try:
+        if raw.get("expires_at") and float(raw["expires_at"]) <= now:
+            return {"version": 1, "generated_at": 0, "rules": [], "expired": True}
+    except (TypeError, ValueError):
+        return {"version": 1, "generated_at": 0, "rules": []}
+    rules = []
+    for r in raw.get("rules") or []:
+        if not isinstance(r, dict) or r.get("action") not in ("skip", "watch", "boost", "control"):
+            continue
+        try:
+            item = int(r.get("item_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if item <= 0:
+            continue
+        try:
+            expires = float(r["expires_at"]) if r.get("expires_at") is not None else None
+        except (TypeError, ValueError):
+            continue
+        if expires is not None and expires <= now:
+            continue
+        out = {"item_id": item, "action": r["action"], "reason": str(r.get("reason") or "")[:300]}
+        if r.get("suffix_id") is not None:
+            try:
+                out["suffix_id"] = int(r["suffix_id"])
+            except (TypeError, ValueError):
+                continue
+        if r.get("name"):
+            out["name"] = str(r["name"])
+        if r.get("action") == "boost":
+            try:
+                delta = float(r.get("score_delta") or 0)
+            except (TypeError, ValueError):
+                delta = 0
+            if not delta:
+                continue
+            out["score_delta"] = max(-30.0, min(30.0, delta))
+        if expires is not None:
+            out["expires_at"] = int(expires)
+        rules.append(out)
+    return {"version": 1, "generated_at": int(raw.get("generated_at") or now),
+            "expires_at": int(raw["expires_at"]) if raw.get("expires_at") else None,
+            "notes": str(raw.get("notes") or "")[:500], "rules": rules[:100]}
+
+
+def lua(v):
+    """只序列化 load() 验证后的标量/字典/数组，输出纯 Lua 表。"""
+    if v is None:
+        return "nil"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "") + '"'
+    if isinstance(v, (list, tuple)):
+        return "{ " + ", ".join(lua(x) for x in v) + " }"
+    if isinstance(v, dict):
+        return "{ " + ", ".join(f"[{lua(str(k))}] = {lua(x)}" for k, x in v.items() if x is not None) + " }"
+    return "nil"
+

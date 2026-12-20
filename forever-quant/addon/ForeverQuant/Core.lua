@@ -1,6 +1,28 @@
 -- ForeverQuant：展示 Python 生成的建议。只读行情、帮你搜索；不出价、不购买、不上架。
 local ROWS, ROW_H, WIDTH, NCOL = 16, 22, 880, 10
 local data = ForeverQuantRecommendations or {}
+-- 定时复盘 agent 的机器指令（由 quant.agentpolicy 从 data/agent_policy.json 校验并导出，带过期时间）。
+ForeverQuantAgent = {}
+function ForeverQuantAgent.Rule(op)
+    local p = rawget(_G, "ForeverQuantAgentPolicy")
+    if type(p) ~= "table" or type(op) ~= "table" then return nil end
+    local now = time()
+    for _, r in ipairs(p.rules or {}) do
+        local ends = tonumber(r.expires_at)
+        if (ends == nil or now <= ends) and tonumber(r.item_id) == op.item_id
+            and (r.suffix_id == nil or tonumber(r.suffix_id) == tonumber(op.suffix_id or 0)) then return r end
+    end
+end
+function ForeverQuantAgent.Controls(name)
+    local p = rawget(_G, "ForeverQuantAgentPolicy")
+    if type(p) ~= "table" then return false end
+    local now = time()
+    for _, r in ipairs(p.rules or {}) do
+        local ends = tonumber(r.expires_at)
+        if r.action == "control" and r.name == name and (ends == nil or now <= ends) then return true end
+    end
+    return false
+end
 local gearAll = data.opportunities or {}
 local gearBudget = {}
 for _, op in ipairs(gearAll) do if op.affordable then gearBudget[#gearBudget + 1] = op end end
@@ -71,6 +93,11 @@ local function Gap(op)
     return (op.target_unit_price or 0) / op.max_unit_price
 end
 local function Verdict(op, raw)
+    local agent = ForeverQuantAgent and ForeverQuantAgent.Rule(op)
+    if agent and op.marked ~= "want" then
+        if agent.action == "skip" then return "skip" end
+        if agent.action == "watch" and not op.guard then return "look" end
+    end
     -- 囤够了：同一件货手里加挂着的件数，不超过"最近一天卖出的件数 + 1"（最多 4 件）——再便宜也先不买，免得自己成了最大的卖家却没人接。
     -- （你亲手点「要」的那一下照买；控价的货有自己的件数上限，不走这条）
     local T = ForeverQuantTrade
@@ -1456,6 +1483,20 @@ local function LiveCompute(list)
             for _, op in ipairs(ForeverQuantFloor.Compute(list, RULE)) do
                 local k = op.item_id .. ":" .. (op.suffix_id or 0)
                 if not offered[k] then offered[k] = true; out[#out + 1] = op end
+            end
+        end
+    end
+    -- 定时复盘 agent 的机器指令：skip 从实时名单移除；boost 只调整排序分，不改验证/利润门槛。
+    do
+        for i = #out, 1, -1 do
+            local op, rule = out[i], ForeverQuantAgent and ForeverQuantAgent.Rule(out[i])
+            if rule then
+                if rule.action == "skip" and op.marked ~= "want" then
+                    table.remove(out, i)
+                elseif rule.action == "boost" then
+                    op.score = math.max(0, (op.score or 0) + (tonumber(rule.score_delta) or 0))
+                    op.reason = "agent调整 · " .. (rule.reason or "") .. " · " .. (op.reason or "")
+                end
             end
         end
     end
@@ -4440,7 +4481,8 @@ function Trade.GuardLine(name)                             -- 返回 收货线, 
     if not e or (e.open or 0) < 1 or not e.low then return nil end
     local f = Trade.GUARD.frac[math.min(3, math.max(1, e.have))]
     local line = math.floor(e.low * f)
-    if e.ever < Trade.GUARD.minSold then
+    local controlled = ForeverQuantAgent and ForeverQuantAgent.Controls(name)
+    if e.ever < Trade.GUARD.minSold and not controlled then
         -- 还没有历史成交验证的新品，只在压价本身已经很便宜时保护，不能让普通下跌也触发。
         line = math.min(line, Trade.GUARD.lowPrice)
     end
@@ -4455,7 +4497,7 @@ function Trade.GuardWant(name, price, others)              -- 这个价、别人
     if (others or 0) > Trade.GUARD.maxOthers then return false, "同款太多，是行情不是个别压价" end
     -- 20银及以下的低价保护单也绕过「囤够了/每种每天2件」：否则收了两件就看着更低的压单继续挂着，
     -- 我们自己的价格反而被架在上面。低价盾只受每天总额硬上限约束；高价保护仍按每种2件。
-    local lowTicket = price <= Trade.GUARD.lowPrice or (mine and price * 3 <= mine)
+    local lowTicket = price <= Trade.GUARD.lowPrice or (mine and price * 3 <= mine) or (ForeverQuantAgent and ForeverQuantAgent.Controls(name))
     if not lowTicket and (b.names[name] or 0) >= Trade.GUARD.perName then return false, "这种货今天收够了" end
     if b.spent + price > (b.daily or Trade.GUARD.daily) then return false, "今天的总额用完了" end
     if price > GetMoney() then return false, "金币不够" end

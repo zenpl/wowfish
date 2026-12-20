@@ -235,7 +235,7 @@ def rule_lines(rule_export):
     return lines
 
 
-def export(orders, names, market, generated_at, prices_at, path=OUT, recipes=None, ah_cut=0.05, disenchant=None, watch=None, rule=None, de=None, prices=None, tod=None, blue=None, wave=None):
+def export(orders, names, market, generated_at, prices_at, path=OUT, recipes=None, ah_cut=0.05, disenchant=None, watch=None, rule=None, de=None, prices=None, tod=None, blue=None, wave=None, agent=None):
     lines = ["-- 由 forever-quant 生成，请勿手改。Prices from AHledger (https://ahledger.com)",
              "ForeverQuantRecommendations = {",
              f"    generated_at = {int(generated_at)},",
@@ -280,6 +280,9 @@ def export(orders, names, market, generated_at, prices_at, path=OUT, recipes=Non
     if prices:        # 行情源里各物品的最低价（铜）。钓鱼页估收益用；游戏内全量扫描后会被更新鲜的价格盖掉
         lines.append("    prices = { " + ", ".join(f"[{i}] = {p}" for i, p in sorted(prices.items())) + " },")
     lines += blue_lines(blue) + tod_lines(tod) + wave_lines(wave) + rule_lines(rule) + de_lines(de) + watch_lines(watch, generated_at) + ["}", ""]
+    if agent is not None:
+        from . import agentpolicy
+        lines += ["-- 定时复盘 agent 的机器指令：交易循环直接读它，不需要读 Markdown", "ForeverQuantAgentPolicy = " + agentpolicy.lua(agent), ""]
     Path(path).write_text("\n".join(lines), encoding="utf-8")
     _sync_installed(path)
     return path
