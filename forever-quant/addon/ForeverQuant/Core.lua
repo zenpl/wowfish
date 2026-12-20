@@ -168,6 +168,12 @@ local function Verdict(op, raw)
         if op.peer and (op.target_unit_price or 0) < t then t = op.target_unit_price or 0 end
         if price > 0 and t >= price * T.FAST.gap and math.floor(t * (1 - AH_CUT)) - price >= (RULE and RULE.min_unit_profit or 1500) then return "buy" end
     end
+    -- 定时复盘 agent 的灰色地带复核：只对正常绿装且已经通过验证/囤货/流拍等风控、走到最后一档仍拿不准的候选，
+    -- 才可按明确的价格上限和有效期放行（approve）；不能盖过人工「不要」、囤够了、流拍惩罚。
+    if agent and agent.action == "approve" and op.strategy == "GEAR" and op.marked ~= "no" and not op.guard then
+        local cap = tonumber(agent.max_unit_price)
+        if cap and cap > 0 and (op.max_unit_price or 0) <= cap then return "buy" end
+    end
     -- 起买线跟着"好不好卖"走（玩家 2026-11-18 定的：要的是真能卖出去的流动性，利润倍数可以让）：
     -- 这类货（类型 + 后缀）实测明显好卖的（op.si >= 114）2 倍就买，不低于平均的 2.5 倍，没有实测数据的照旧（三星 2.5 倍、二星 3 倍）。
     local stars, gap = op.stars or 1, Gap(op)

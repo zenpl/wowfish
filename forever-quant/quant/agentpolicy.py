@@ -3,7 +3,8 @@
 输入：data/agent_policy.json
   version, generated_at, expires_at, notes
   rules: [{item_id, suffix_id, name, action, score_delta, expires_at, reason}]
-    action = "skip"（不买）、"watch"（只观察）、"boost"（只提高排序分）、"control"（持有期间按控盘保护）
+    action = "skip"（不买）、"watch"（只观察）、"boost"（只提高排序分）、"control"（持有期间按控盘保护）、
+    "approve"（复核灰色候选后，在 max_unit_price 上限内允许自动买）
   顶层 expires_at 过去的整份策略自动作废；单条 expires_at 可选。
 """
 from __future__ import annotations
@@ -32,7 +33,7 @@ def load(path=None, now=None):
         return {"version": 1, "generated_at": 0, "rules": []}
     rules = []
     for r in raw.get("rules") or []:
-        if not isinstance(r, dict) or r.get("action") not in ("skip", "watch", "boost", "control"):
+        if not isinstance(r, dict) or r.get("action") not in ("skip", "watch", "boost", "control", "approve"):
             continue
         try:
             item = int(r.get("item_id") or 0)
@@ -62,6 +63,14 @@ def load(path=None, now=None):
             if not delta:
                 continue
             out["score_delta"] = max(-30.0, min(30.0, delta))
+        if r.get("action") == "approve":
+            try:
+                cap = int(r.get("max_unit_price") or 0)
+            except (TypeError, ValueError):
+                cap = 0
+            if cap <= 0:
+                continue
+            out["max_unit_price"] = cap
         if expires is not None:
             out["expires_at"] = int(expires)
         rules.append(out)
@@ -87,4 +96,3 @@ def lua(v):
     if isinstance(v, dict):
         return "{ " + ", ".join(f"[{lua(str(k))}] = {lua(x)}" for k, x in v.items() if x is not None) + " }"
     return "nil"
-
