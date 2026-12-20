@@ -55,6 +55,16 @@ class VendorFloor(unittest.TestCase):
         self.X.execute("ForeverQuantTrade.PostDur = function() return 2 end")  # 8-hour deposit 360
         self.assertEqual(self.picks(), [])
 
+    def test_vendor_price_falls_back_to_persisted_full_scan_log(self):
+        # 快扫时 C_Item.GetItemInfo 对未缓存物品可能返回 nil/0；全量扫描的 #VENDOR 行必须能兜底。
+        self.L.INFO[100].vendor = 0
+        self.L.ForeverQuantDB.lastScanAt = 123
+        self.L.ForeverQuantDB.log = self.X.table_from(["#VENDOR|100|2|20|1|2000|1800|测试胸甲B"])
+        got = self.picks()
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["vendor_price"], 1800)
+        self.assertEqual(got[0]["floor_loss"], 290)
+
     def test_requires_enough_upside_for_the_risk(self):
         self.assertEqual(self.picks(self.rows(2500)), [])      # target 2250: profit 137, leverage 0.47x
 

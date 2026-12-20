@@ -1495,6 +1495,21 @@ function ForeverQuantFloor.Spent(cost)
     local _, b = ForeverQuantFloor.Budget()
     b.spent = (b.spent or 0) + (cost or 0)
 end
+function ForeverQuantFloor.VendorMap()
+    local F, db = ForeverQuantFloor, ForeverQuantDB or {}
+    if F.vendorStamp == db.lastScanAt and F.vendorFor then return F.vendorFor end
+    local m = {}
+    -- 全量扫描把"拍卖价不高于商店价1.2倍"的每一行写进了 #VENDOR。
+    -- 用它比临时 ItemInfo 更可靠：快扫的 list 名称来自拍卖行接口，不一定触发物品缓存。
+    for _, line in ipairs(db.log or {}) do
+        if string.sub(line, 1, 8) == "#VENDOR|" then
+            local id, sell = string.match(line, "^#VENDOR|(%d+)|[^|]*|[^|]*|[^|]*|[^|]*|(%d+)|")
+            if id and sell then m[tonumber(id)] = tonumber(sell) end
+        end
+    end
+    F.vendorFor, F.vendorStamp = m, db.lastScanAt
+    return m
+end
 function ForeverQuantFloor.Compute(list, rule)
     local F = ForeverQuantFloor
     if not rule then return {} end
@@ -1502,11 +1517,22 @@ function ForeverQuantFloor.Compute(list, rule)
     if left <= 0 then return {} end
     local short = ForeverQuantTrade and ForeverQuantTrade.PostDur and ForeverQuantTrade.PostDur({}) == 1
     local depRate = short and 0.05 or 0.20
+    local vendorMap = F.VendorMap()
+    local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
     local info, groups = {}, {}
     for _, e in ipairs(list) do
         local c = info[e.id]
         if c == nil then
             local nm, _, rarity, ilvl, req, classID, _, _, equipLoc, _, vendor = ItemInfo(e.id)
+            if classID == nil or equipLoc == nil or (vendor or 0) <= 0 then
+                local v0 = vendorMap[e.id]
+                if (vendor or 0) <= 0 and v0 then vendor = v0 end
+                if classID == nil or equipLoc == nil then
+                    local _, _, _, el, _, cid = instant(e.id)
+                    if classID == nil then classID = cid end
+                    if equipLoc == nil then equipLoc = el end
+                end
+            end
             c = (vendor or 0) > 0 and { vendor = vendor, classID = classID, equip = equipLoc or "" } or false
             info[e.id] = c
         end
