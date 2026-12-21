@@ -98,7 +98,7 @@ local function Verdict(op, raw)
         if agent.action == "skip" then return "skip" end
         if agent.action == "watch" and not op.guard then return "look" end
     end
-    -- 囤够了：同一件货手里加挂着的件数，不超过"最近一天卖出的件数 + 1"（最多 4 件）——再便宜也先不买，免得自己成了最大的卖家却没人接。
+    -- 同款仓位满：同一件货手里+挂着的件数不超过"最近一天卖出的件数 + 1"（最多 8 件）；卖得快的可多备，没卖的只留1件。
     -- （你亲手点「要」的那一下照买；控价的货有自己的件数上限，不走这条）
     local T = ForeverQuantTrade
     if op.bid then return ((op.max_unit_price or 0) <= op.bid) and "buy" or "look" end      -- 你定了收购价的配方：到价就买（张数在做候选时已经卡过）
@@ -196,7 +196,7 @@ local function Verdict(op, raw)
     return "skip"
 end
 ForeverQuantVerdict = Verdict       -- 给测试用
-local VERDICT_TEXT = { new = "|cffaaaaaa待卖出|r", flop = "|cffff8040流拍多|r", full = "|cffaaaaaa囤够了|r", buy = "|cff40ff40买|r", hesitate = "|cffffd040犹豫|r", look = "|cff55ccff值得看|r", skip = "|cff808080-|r" }
+local VERDICT_TEXT = { new = "|cffaaaaaa待卖出|r", flop = "|cffff8040流拍多|r", full = "|cffaaaaaa同款仓位满|r", buy = "|cff40ff40买|r", hesitate = "|cffffd040犹豫|r", look = "|cff55ccff值得看|r", skip = "|cff808080-|r" }
 
 local function MarkKey(op) return op.item_id .. ":" .. (op.suffix_id or 0) end
 -- 标注存的是：「要」连同当时的差价倍数 { want = true, gap = 3.2 }；「不要」是 "no"。老版本存的 "want" 没有倍数，当作 0（任何差价都要）。
@@ -2046,7 +2046,7 @@ end
 VIEWS.blue.Build = function()
     local B, P, T = data.blue, ForeverQuantPool, ForeverQuantTrade
     local ORDER = { buy = 1, look = 2, check = 3, full = 4, flop = 4, new = 4, wait = 5, off = 6, none = 7 }
-    local TEXT = { new = "|cffaaaaaa待卖出|r", flop = "|cffff8040流拍多|r", buy = "|cff40ff40买|r", look = "|cff55ccff值得看|r", check = "|cffffd040待细查|r", full = "|cffaaaaaa囤够了|r",
+    local TEXT = { new = "|cffaaaaaa待卖出|r", flop = "|cffff8040流拍多|r", buy = "|cff40ff40买|r", look = "|cff55ccff值得看|r", check = "|cffffd040待细查|r", full = "|cffaaaaaa同款仓位满|r",
                    wait = "|cff808080等|r", off = "|cff555555不盯|r", none = "|cff555555没货|r" }
     local out, nBuy, nBuyArmor, nBuyEpic = {}, 0, 0, 0
     local armorPage, epicPage = VIEWS.blue.Armor(), VIEWS.blue.Epic()  -- 蓝武 / 蓝甲 / 紫装（紫武+紫甲）三页；三类买数都要算给页签
@@ -2174,7 +2174,7 @@ VIEWS.blue.Build = function()
     end
     local hideShelf, showGone = ForeverQuantDB.blueOpen.shelfHide, ForeverQuantDB.blueOpen.gone
     list[#list + 1] = { head = string.format("%s |cffaaaaaa架上能买的|r  %d %s", hideShelf and "|cff808080▶|r" or "|cffffd040▼|r", #shelf, U), toggle = "shelfHide",
-                        headNote = "|cffaaaaaa现在拍卖行有货、还没到买入线的（等 / 囤够了 / 不盯）。点标题收起|r" }
+                        headNote = "|cffaaaaaa现在拍卖行有货、还没到买入线的（等 / 同款仓位满 / 不盯）。点标题收起|r" }
     if not hideShelf then for _, r in ipairs(shelf) do list[#list + 1] = r end end
     list[#list + 1] = { head = string.format("%s |cff808080现在没货的|r  %d %s", showGone and "|cffffd040▼|r" or "|cff808080▶|r", #gone, U), toggle = "gone" }
     if showGone then for _, r in ipairs(gone) do list[#list + 1] = r end end
@@ -4442,7 +4442,7 @@ end
 -- 压货的头号原因是同一件货买了好几件：自己已经挂着 1 件同款时，一次挂单卖掉的概率从 72% 掉到 48%，2 件 40%，3 件以上 27%。
 -- 所以一件货手里能有几件，看它最近一天真卖出了几件：没卖出的只留 1 件，卖出 1 件的可以有 2 件……最多 STOCK_CAP 件。
 -- （2026-11-18 以前是"有 2 件且一天卖不到 2 件才算囤够"，一天卖 2 件以上的不封顶——能量之强化腰带就这样囤到了 7 件。）
-Trade.STOCK_CAP = 4
+Trade.STOCK_CAP = 8
 Trade.GAP_LIQ = 2.0                                        -- 实测明显好卖的类别（指数 114 以上）：差价 2 倍就买
 function Trade.Overstocked(name)
     local e = name and Trade.Stock()[name]
@@ -4620,7 +4620,7 @@ function Trade.GuardReport(arg)
     elseif tonumber(arg) then b.daily = math.floor(tonumber(arg) * 10000) end
     local n = 0
     for _, c in pairs(b.names) do n = n + c end
-    print(string.format("|cff55ccffFQ|r 保护性收购：%s。今天收了 %d 件，花了 %s（每天上限 %s）。只收：我们正挂着的同款，对方压到我们挂价 %d%% 以下（手里同款多了线更低）、别人同款不超过 %d 件；未卖出过 %d 次的新品要求压价不高于 %s；%s及以下的低价保护不受「囤够了」和每种%d件限制，只受每日总额限制；其余高价保护每种最多%d件。自己卖过 %d 次以上的高价货照旧保护。/fq guard on|off|金数",
+    print(string.format("|cff55ccffFQ|r 保护性收购：%s。今天收了 %d 件，花了 %s（每天上限 %s）。只收：我们正挂着的同款，对方压到我们挂价 %d%% 以下（手里同款多了线更低）、别人同款不超过 %d 件；未卖出过 %d 次的新品要求压价不高于 %s；%s及以下的低价保护不受「同款仓位满」和每种%d件限制，只受每日总额限制；其余高价保护每种最多%d件。自己卖过 %d 次以上的高价货照旧保护。/fq guard on|off|金数",
         b.off and "|cffff6060关着|r" or (Trade.on and "|cff40ff40开着|r" or "跟着「自动买入」，现在没开"), n, SilverText(b.spent), SilverText(b.daily or Trade.GUARD.daily),
         math.floor(Trade.GUARD.frac[1] * 100 + 0.5), Trade.GUARD.maxOthers, Trade.GUARD.minSold,
         SilverText(Trade.GUARD.lowPrice), SilverText(Trade.GUARD.lowPrice), Trade.GUARD.perName, Trade.GUARD.perName, Trade.GUARD.minSold))
