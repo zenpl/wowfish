@@ -818,7 +818,7 @@ do
                [248822] = true, [13468] = true, [12363] = true, [12360] = true, [14342] = true, [15409] = true, [15407] = true, [20725] = true, [251290] = true, [248819] = true,
                [12811] = true, [7080] = true, [16203] = true, [14344] = true, [12804] = true, [11178] = true, [12810] = true, [7076] = true, [7082] = true, [7078] = true,
                [7077] = true, [20520] = true, [248824] = true, [248820] = true, [12361] = true, [12364] = true, [12800] = true, [11382] = true, [11371] = true, [12809] = true,
-               [15416] = true, [12655] = true, [16006] = true, [16206] = true, [273131] = true, [273127] = true, [273125] = true, [273130] = true, [273129] = true, [273128] = true,
+               [15416] = true, [12655] = true, [16006] = true, [273131] = true, [273127] = true, [273125] = true, [273130] = true, [273129] = true, [273128] = true,
     }
     function G.IsMat(id)
         local c = ForeverQuantDB and ForeverQuantDB.goods

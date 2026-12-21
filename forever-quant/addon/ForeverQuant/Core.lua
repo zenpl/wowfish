@@ -93,6 +93,7 @@ local function Gap(op)
     return (op.target_unit_price or 0) / op.max_unit_price
 end
 local function Verdict(op, raw)
+    if ForeverQuantDB and ForeverQuantDB.selfUse and ForeverQuantDB.selfUse[op.item_id] then return "skip" end -- 当前明确的用户自用保留品：不是可挑战的历史偏好
     local agent = ForeverQuantAgent and ForeverQuantAgent.Rule(op)
     if agent then
         -- 玩家给智能的授权：旧的人工「要/不要」是可被证据和实验挑战的先验，不是永久禁令。
@@ -7232,10 +7233,24 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
             end
             if n == 0 then                                  -- 待上架里没有（手动买来送人 / 自用的）：账上那一笔买入照样销掉
                 name = ItemInfo(id)
-                if name then ForeverQuantLedger.Add("USED", id, 0, 1, 0, name) end
+                if not name and C_Item and C_Item.GetItemNameByID then name = C_Item.GetItemNameByID(id) end
+                if not name then                            -- 某些材料客户端缓存还没读到中文名：从已有账本行回填，保证能记 USED 销账
+                    local pat = "|BUY|" .. id .. "|[^|]*|[^|]*|[^|]*|([^|]+)|"
+                    for i = #(ForeverQuantDB.ledger or {}), 1, -1 do
+                        local nm = tostring(ForeverQuantDB.ledger[i]):match(pat)
+                        if nm and nm ~= "" then name = nm break end
+                    end
+                end
+                local already = false
+                for i = 1, #(ForeverQuantDB.ledger or {}) do
+                    if tostring(ForeverQuantDB.ledger[i]):find("|USED|" .. id .. "|", 1, true) then already = true break end
+                end
+                if name and not already then ForeverQuantLedger.Add("USED", id, 0, 1, 0, name) end
             end
             ForeverQuantDB.marks = ForeverQuantDB.marks or {}
             ForeverQuantDB.marks[id .. ":0"] = "no"
+            ForeverQuantDB.selfUse = ForeverQuantDB.selfUse or {}
+            ForeverQuantDB.selfUse[id] = true                       -- 当前用户明确自用：智能也不能approve推翻，直到用户解除
             print(string.format("|cff55ccffFQ|r %s：待上架里的 %d 件记成自用，不再上架；以后不再自动买。还挂在拍卖行里的不动，到期退回来会再问。", name or ("物品 " .. id), n))
         else
             print("|cff55ccffFQ|r 用法：/fq keep 物品号")
