@@ -94,9 +94,10 @@ local function Gap(op)
 end
 local function Verdict(op, raw)
     local agent = ForeverQuantAgent and ForeverQuantAgent.Rule(op)
-    if agent and op.marked ~= "want" then
+    if agent then
+        -- 玩家给智能的授权：旧的人工「要/不要」是可被证据和实验挑战的先验，不是永久禁令。
         if agent.action == "skip" then return "skip" end
-        if agent.action == "watch" and not op.guard then return "look" end
+        if agent.action == "watch" then return "look" end
     end
     -- 同款仓位满：同一件货手里+挂着的件数不超过"最近一天卖出的件数 + 1"（最多 8 件）；卖得快的可多备，没卖的只留1件。
     -- （你亲手点「要」的那一下照买；控价的货有自己的件数上限，不走这条）
@@ -116,13 +117,13 @@ local function Verdict(op, raw)
         if T and T.Flop and T.Flop(op.name) then return "flop" end
         return "buy"
     end
-    if T and T.Overstocked and not op.ctlBuy and not op.guard and op.marked ~= "no" and T.Overstocked(op.name) then return "full" end
+    if T and T.Overstocked and not op.ctlBuy and not op.guard and T.Overstocked(op.name) then return "full" end
     -- 保护性收货（规则见 Trade.GUARD，条件在做成候选时已经查过）：我们已经有货在挂，低价同行会压住我们的卖价。
     -- 历史流拍说明普通加仓要谨慎，但不能反过来阻止护住现有库存的价；因此只受人工「不要」和购买前资金/数量闸约束。
-    if op.guard and op.marked ~= "no" then return "buy" end
+    if op.guard and (op.marked ~= "no" or (agent and agent.action == "approve")) then return "buy" end
     -- 多次流拍的货要罚（规则见 Trade.Flop）：本来该买的，先把目标卖价按档打折再判一遍，打完折还够买、还有 15% 利润才买；
     -- 罚到头的（系数 0）一律不买。你标过「要」的也受这条限制。
-    if not raw and T and T.Flop and not op.ctlBuy and op.marked ~= "no" then
+    if not raw and T and T.Flop and not op.ctlBuy then
         -- 进过货却一件没卖出去的不再加仓：这件货（带后缀的全名）我们经手过（手里有、挂过）但从没正常卖出过的，不自动买。
         -- 从没经手过的新货不拦（先买一件试，卖掉才接着买）。你亲手标「要」的照买；/fq new on 可以整体放开。
         if op.marked ~= "want" and (op.strategy == "GEAR" or op.strategy == "BLUE") and not T.Proven(op.name) then
@@ -144,7 +145,8 @@ local function Verdict(op, raw)
     end
     -- 你标过「要」：意思是"这个差价倍数我愿意买"。以后差价不低于当时那个倍数才自动买；星级不因此改变。
     if op.marked == "want" and Gap(op) >= (op.wantGap or 0) * 0.97 then return "buy" end
-    if op.marked == "no" or op.peer == "flat" then return "skip" end
+    -- 旧的「不要」可以被有价格上限/有效期的 approve 实验覆盖；peer=="flat" 是价格证据而不是人工偏好，仍保留。
+    if (op.marked == "no" and not (agent and agent.action == "approve")) or op.peer == "flat" then return "skip" end
     -- 蓝色武器的超低价单：另有两把以上同款作参照、明显是标错的，直接算「买」（「自动买入」开着才会真去买）；
     -- 只有它一把或只有一把可比时，参照价靠不住，只提醒
     -- 不在蓝装上压大本钱：单把超过上限的、或者买了以后蓝武占用的本钱超过总上限的，也只提醒
@@ -158,9 +160,9 @@ local function Verdict(op, raw)
     if op.strategy == "BLUE" then
         local P = ForeverQuantPool
         local price = op.max_unit_price or 0
-        -- 定时复盘也能按 SKU 复核蓝武/蓝甲/紫武/紫甲：approve 只放宽"同款参照是否足够"这一道，
-        -- nobuy（高价紫装只盯不买）、人工不要、蓝装各档预算/单件上限/总额仍照常强制。
-        local agentOk = agent and agent.action == "approve" and not op.nobuy and op.marked ~= "no"
+        -- 定时复盘也能按 SKU 复核蓝武/蓝甲/紫武/紫甲：approve 可覆盖旧的“同款参照不足”、
+        -- nobuy 和人工不要等历史偏好；蓝装各档预算/单件上限/总额仍强制。
+        local agentOk = agent and agent.action == "approve"
         local cap = agentOk and tonumber(agent.max_unit_price) or nil
         local evidenceOk = op.blueAuto or (cap and price > 0 and price <= cap)
         if evidenceOk and P and P.BudgetOk(op.tier, price, op.epic, op.recipe, op.careful) then return "buy" end
@@ -176,7 +178,7 @@ local function Verdict(op, raw)
     end
     -- 定时复盘 agent 的灰色地带复核：只对正常绿装且已经通过验证/囤货/流拍等风控、走到最后一档仍拿不准的候选，
     -- 才可按明确的价格上限和有效期放行（approve）；不能盖过人工「不要」、囤够了、流拍惩罚。
-    if agent and agent.action == "approve" and op.strategy == "GEAR" and op.marked ~= "no" and not op.guard then
+    if agent and agent.action == "approve" and op.strategy == "GEAR" and not op.guard then
         local cap = tonumber(agent.max_unit_price)
         if cap and cap > 0 and (op.max_unit_price or 0) <= cap then return "buy" end
     end
@@ -1504,7 +1506,7 @@ local function LiveCompute(list)
         for i = #out, 1, -1 do
             local op, rule = out[i], ForeverQuantAgent and ForeverQuantAgent.Rule(out[i])
             if rule then
-                if rule.action == "skip" and op.marked ~= "want" then
+                if rule.action == "skip" then
                     table.remove(out, i)
                 elseif rule.action == "boost" then
                     op.score = math.max(0, (op.score or 0) + (tonumber(rule.score_delta) or 0))
@@ -3253,7 +3255,9 @@ end
 function Trade.Direct(op, best)
     if Trade.state ~= "idle" or not best or not op.ikey or (op.key and Trade.done[op.key]) then return false end
     -- 绿装听「自动买入」的，蓝武听「自动管理蓝装」的，互不相干；你亲手标「要」的两边都买
+    local agent = ForeverQuantAgent and ForeverQuantAgent.Rule(op)
     local allowed = op.marked == "want" or op.bid or (op.strategy == "BLUE" and Trade.blue.buy) or (op.strategy ~= "BLUE" and Trade.on)
+        or (agent and agent.action == "approve")
     if not allowed or Verdict(op) ~= "buy" then return false end
     if best.buyoutAmount > op.max_unit_price or best.buyoutAmount > GetMoney() then return false end
     if not ForeverQuantAction.key then ForeverQuantAction.Bind() end
@@ -3858,7 +3862,7 @@ function Pool.BlueEntries()
         if ctl then                                         -- 控价的货：收货线和挂价都用你定的
             out[r.item_id] = { kn = { id = r.item_id, name = r.name, suffix = 0, target = ctl.ask, buy = ctl.bid, best = 2, stars = 2,
                                       blue = "控价", line = ctl.bid, ctl = ctl }, best = 2, ilvl = r.ilvl or 0, blue = 1 }
-        elseif r.snipe and (r.line or 0) > 0 and marks[r.item_id .. ":0"] ~= "no" then
+        elseif r.snipe and (r.line or 0) > 0 then
             out[r.item_id] = { kn = { id = r.item_id, name = r.name, suffix = 0, target = r.ref, buy = r.line, best = 2, stars = 2,
                                       blue = r.snipe .. "·" .. (r.tier or "C") .. "档", line = r.line, tier = r.tier or "C", armor = r.armor, epic = r.epic, careful = r.careful, nobuy = r.nobuy }, best = 2, ilvl = r.ilvl or 0, blue = 1, spd = r.spd }
         end
@@ -3925,7 +3929,7 @@ function Pool.RecipeEntries()
             out[r.item_id] = { kn = { id = r.item_id, name = r.name, suffix = 0, target = r.ref or r.typ or b.price, buy = b.price, best = 2, stars = 2,
                                       blue = "配方·收购", line = b.price, tier = "C", recipe = true, bid = b.price }, best = 2, ilvl = 0, blue = 1, spd = r.sold_per_day }
         elseif b then                                                    -- 收够了：这一种先不看
-        elseif r.snipe and (r.line or 0) > 0 and marks[r.item_id .. ":0"] ~= "no" then
+        elseif r.snipe and (r.line or 0) > 0 then
             out[r.item_id] = { kn = { id = r.item_id, name = r.name, suffix = 0, target = r.ref, buy = r.line, best = 2, stars = 2,
                                       blue = "配方·C档", line = r.line, tier = "C", recipe = true }, best = 2, ilvl = 0, blue = 1, spd = r.sold_per_day }
         end
@@ -4063,7 +4067,8 @@ Pool.frame:SetScript("OnEvent", function(_, event)
         if gearBudget ~= gearAll then table.insert(gearBudget, 1, op) end
         ApplyMarks(gearAll); ApplyMarks(gearBudget)
         if Trade.Direct(op, best) then                              -- 挂单编号已经在手里：当场进待买，不重查
-        elseif (op.marked == "want" or op.bid or (op.strategy == "BLUE" and Trade.blue.buy)) and Verdict(op) == "buy" then Trade.BuyNow(op)
+        elseif (op.marked == "want" or op.bid or (op.strategy == "BLUE" and Trade.blue.buy)
+            or (ForeverQuantAgent and ForeverQuantAgent.Rule(op) and ForeverQuantAgent.Rule(op).action == "approve")) and Verdict(op) == "buy" then Trade.BuyNow(op)
         elseif Trade.on then Trade.Enqueue() end
     end
     if #Pool.queue == 0 then Pool.Finish() end
