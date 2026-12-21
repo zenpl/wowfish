@@ -117,8 +117,9 @@ local function Verdict(op, raw)
         return "buy"
     end
     if T and T.Overstocked and not op.ctlBuy and not op.guard and op.marked ~= "no" and T.Overstocked(op.name) then return "full" end
-    -- 保护性收货（规则见 Trade.GUARD，条件在做成候选时已经查过）：除非你标了「不要」或这种货流拍太多，就买
-    if op.guard and op.marked ~= "no" then return (T and T.Flop and T.Flop(op.name)) and "flop" or "buy" end
+    -- 保护性收货（规则见 Trade.GUARD，条件在做成候选时已经查过）：我们已经有货在挂，低价同行会压住我们的卖价。
+    -- 历史流拍说明普通加仓要谨慎，但不能反过来阻止护住现有库存的价；因此只受人工「不要」和购买前资金/数量闸约束。
+    if op.guard and op.marked ~= "no" then return "buy" end
     -- 多次流拍的货要罚（规则见 Trade.Flop）：本来该买的，先把目标卖价按档打折再判一遍，打完折还够买、还有 15% 利润才买；
     -- 罚到头的（系数 0）一律不买。你标过「要」的也受这条限制。
     if not raw and T and T.Flop and not op.ctlBuy and op.marked ~= "no" then
@@ -4221,6 +4222,9 @@ tradeFrame:SetScript("OnUpdate", function(_, elapsed)
             if r.op.key then Trade.outcome[r.op.key] = "yes" end
             if r.op.guard then
                 print(string.format("|cff55ccffFQ|r |cffffd040保护性收购成交|r %s，花了 %s，按我们的最低挂价保护重挂。", r.op.name or "?", SilverText(r.price)))
+                ForeverQuantDB.guardWins = ForeverQuantDB.guardWins or {}
+                table.insert(ForeverQuantDB.guardWins, string.format("%d|%d|%d|%s", time(), r.op.item_id, r.price, r.op.name or "?"))
+                if #ForeverQuantDB.guardWins > 100 then table.remove(ForeverQuantDB.guardWins, 1) end
             end
             if r.op.blueRow then                                     -- 这一行的现价换成下一把
                 Pool.blueLive = Pool.blueLive or {}
