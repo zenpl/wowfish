@@ -158,7 +158,12 @@ local function Verdict(op, raw)
     if op.strategy == "BLUE" then
         local P = ForeverQuantPool
         local price = op.max_unit_price or 0
-        if op.blueAuto and P and P.BudgetOk(op.tier, price, op.epic, op.recipe, op.careful) then return "buy" end
+        -- 定时复盘也能按 SKU 复核蓝武/蓝甲/紫武/紫甲：approve 只放宽"同款参照是否足够"这一道，
+        -- nobuy（高价紫装只盯不买）、人工不要、蓝装各档预算/单件上限/总额仍照常强制。
+        local agentOk = agent and agent.action == "approve" and not op.nobuy and op.marked ~= "no"
+        local cap = agentOk and tonumber(agent.max_unit_price) or nil
+        local evidenceOk = op.blueAuto or (cap and price > 0 and price <= cap)
+        if evidenceOk and P and P.BudgetOk(op.tier, price, op.epic, op.recipe, op.careful) then return "buy" end
         return "look"
     end
     if op.strategy ~= "GEAR" then return "skip" end
@@ -3819,7 +3824,7 @@ function Pool.Judge(e, prices)
         op.reason = string.format("|cff0070dd%s（%s）|r 另 %d 件的中位价 %s，这件只有它的 %d%%%s", kn.recipe and "掉落配方" or kn.armor and "蓝色防具" or "蓝色武器", kn.blue, kn.others or 0, SilverText(kn.target), math.floor(low * 100 / kn.target + 0.5),
             (kn.nobuy and " · 高价紫装，只提醒不买") or (not op.blueAuto and " · 可比的太少，只提醒") or (not kn.ctl and select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) and (" · " .. select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) .. "，只提醒")) or "")
         op.tier = kn.tier or "C"
-        op.epic, op.recipe, op.careful = kn.epic, kn.recipe, kn.careful
+        op.epic, op.recipe, op.careful, op.nobuy = kn.epic, kn.recipe, kn.careful, kn.nobuy
         if kn.bid then                                               -- 你定的收购价：算你亲手买的，不看开关、不占蓝装预算、不要求有同款可比
             op.bid, op.manual, op.blueAuto = kn.bid, true, true
             op.reason = string.format("|cffffd040配方收购|r 你定的收购价 %s，这张 %s", SilverText(kn.bid), SilverText(low))
