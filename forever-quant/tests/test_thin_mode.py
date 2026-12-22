@@ -211,6 +211,10 @@ ForeverQuantTrade.cancelQ = {}; ForeverQuantTrade.cancelAt = nil; ForeverQuantTr
         g.NOW = et(2026, 12, 21, 19)          # Monday EST harvest
         C.Enable(True)
         g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name)], recursive=True)
+        g.ForeverQuantLedger.rows = self.L.table_from([
+            dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=600, dur=2, sold=g.NOW - 1000),
+            dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=700, dur=2, sold=g.NOW - 2000),
+        ], recursive=True)
         rows = C.Rows()
         self.assertGreaterEqual(len(list(rows.values())), 1)
         r = rows[1]
@@ -240,6 +244,36 @@ ForeverQuantTrade.cancelQ = {}; ForeverQuantTrade.cancelAt = nil; ForeverQuantTr
         empty = C.Rows()
         self.assertTrue(bool(empty[1].placeholder))
         self.assertIn("暂无", cols[1][4](empty[1]))
+
+    def test_shadow_is_recent_real_sales_not_old_anchor_or_target(self):
+        g = self.g
+        C = g.ForeverQuantThin
+        name = next(f"测试短剑{i}" for i in range(99) if arm(77700 + i, f"测试短剑{i}") == "thin")
+        iid = 77700 + int(name.replace("测试短剑", ""))
+        g.NOW = et(2026, 12, 22, 3)           # sell window
+        C.Enable(True)
+        h = self.L.table_from(dict(item_id=iid, suffix_id=14312, name=name, cost=3000, target=18400, anchor=18400), recursive=True)
+        g.ForeverQuantDB.holdings = self.L.table_from([h], recursive=True)
+        # 只有旧挂价目标/旧anchor，没有任何成交 → 影子必须是0，而且不能自己开高锚。
+        self.assertEqual(C.ShadowFor(name), 0)
+        b, ask, level, mult = C.Estimate(h)
+        self.assertEqual((b, ask), (0, 0))
+        self.assertFalse(C.Price(g.ForeverQuantDB.holdings[1]))
+        r = C.Rows()[1]
+        self.assertIn("无实卖", r.phaseText)
+        self.assertEqual(r.base, 0)
+        # 7天外的旧成交、单笔成交都不够；两笔近7天正常实卖才形成影子，取中位。
+        old = [dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=18400, took=600, dur=2, sold=g.NOW - 8 * 86400)] * 2
+        g.ForeverQuantLedger.rows = self.L.table_from(old, recursive=True)
+        self.assertEqual(C.ShadowFor(name), 0)
+        one = [dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=6000, took=600, dur=2, sold=g.NOW - 1000)]
+        g.ForeverQuantLedger.rows = self.L.table_from(one, recursive=True)
+        self.assertEqual(C.ShadowFor(name), 0)
+        two = one + [dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=4000, took=700, dur=2, sold=g.NOW - 2000)]
+        g.ForeverQuantLedger.rows = self.L.table_from(two, recursive=True)
+        self.assertEqual(C.ShadowFor(name), 4000)       # 两笔取较低中位，保守
+        self.assertTrue(C.Price(g.ForeverQuantDB.holdings[1]))
+        self.assertEqual(g.ForeverQuantDB.holdings[1].post, 4800)
 
     def test_anchor_with_saved_anchor_still_builds_recipe_index(self):
         # 重载后 Trade.recipeById 是临时表；老持仓带 h.anchor 时不能让 Slow/Behind 撞 nil。

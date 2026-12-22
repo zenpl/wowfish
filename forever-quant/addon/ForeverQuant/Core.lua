@@ -672,6 +672,7 @@ function ForeverQuantThin.Cfg()
     if c.stepLift == nil then c.stepLift = 0.10 end
     if c.maxLevel == nil then c.maxLevel = 3 end
     if c.minLevel == nil then c.minLevel = -2 end
+    if c.shadowDays == nil then c.shadowDays = 7 end
     c.weekday = c.weekday or { start = 18, finish = 2 }
     c.weekend = c.weekend or { start = 18, finish = 2 }
     c.states = c.states or {}
@@ -797,11 +798,9 @@ function ForeverQuantThin.Price(h)
     local s = ForeverQuantThin.State(h.name)
     s.item_id, s.suffix_id = s.item_id or h.item_id, s.suffix_id or h.suffix_id
     if not s.base or s.base <= 0 then
-        local own, fast = ForeverQuantPricing.OwnSold(h.name), ForeverQuantPricing.Fast(h.name)
-        local base = math.max(own or 0, fast or 0)
-        if base <= 0 then base = ForeverQuantPricing.Anchor(h) or h.target or 0 end
+        local base = ForeverQuantThin.ShadowFor(h.name)
         if base <= 0 then return false end
-        s.base, s.baseAt = base, time()
+        s.base, s.baseAt, s.baseSrc = base, time(), "sold7d"
     end
     local level = math.max(c.minLevel or -2, math.min(c.maxLevel or 3, s.level or 0))
     local mult = 1 + (c.baseLift or 0.20) + (c.stepLift or 0.10) * level
@@ -855,15 +854,30 @@ function ForeverQuantThin.UntilRelease(now)
     if hour < finish then return math.floor((finish - hour) * 3600) end
     return math.floor((24 - hour + finish) * 3600)
 end
+-- 影子的唯一来源：最近 shadowDays 天自己正常卖出的记录（至少2笔，取最近5笔中位）。
+-- h.target / h.anchor 是旧的挂价目标，不是成交；没有实卖证据时不能冒充影子价，更不能拿来开高锚。
+function ForeverQuantThin.ShadowFor(name)
+    local Lg = ForeverQuantLedger
+    if not name or not (Lg and Lg.rows and ForeverQuantPricing) then return 0 end
+    local c = ForeverQuantThin.Cfg()
+    local since, ps = time() - (c.shadowDays or 7) * 86400, {}
+    for _, r in ipairs(Lg.rows) do
+        local bad = (r.posted or 0) >= ForeverQuantPricing.BAD_FROM and (r.posted or 0) <= ForeverQuantPricing.BAD_TO
+        if r.name == name and r.status == "sold" and r.price and not r.fix and not bad
+            and (r.sold or 0) >= since and (r.took or 0) < (r.dur or 8) * 3600 - 300 then
+            ps[#ps + 1] = r.price
+            if #ps >= 5 then break end
+        end
+    end
+    if #ps < 2 then return 0 end
+    table.sort(ps)
+    return ps[math.ceil(#ps / 2)]
+end
 function ForeverQuantThin.Estimate(h)
     local c = ForeverQuantThin.Cfg()
     local s = c.states[h.name]
     local base = s and s.base
-    if not base or base <= 0 then
-        local own, fast = ForeverQuantPricing.OwnSold(h.name), ForeverQuantPricing.Fast(h.name)
-        base = math.max(own or 0, fast or 0)
-        if base <= 0 then base = ForeverQuantPricing.Anchor(h) or h.target or 0 end
-    end
+    if not base or base <= 0 then base = ForeverQuantThin.ShadowFor(h.name) end
     local level = math.max(c.minLevel or -2, math.min(c.maxLevel or 3, s and s.level or 0))
     local mult = 1 + (c.baseLift or 0.20) + (c.stepLift or 0.10) * level
     if mult < 0.9 then mult = 0.9 end
@@ -911,6 +925,8 @@ function ForeverQuantThin.Rows()
             phase, rank, hint = "|cffffd040停挂等窗|r", 3, "快到收筹窗，不新挂"
         elseif opened > 0 then
             phase, rank, hint = "|cffffd040在挂|r", 2, "等外部成交"
+        elseif held > 0 and base <= 0 then
+            phase, rank, hint = "|cffaaaaaa无实卖·走基线|r", 2, "不冒充影子，不挂实验高锚"
         elseif held > 0 then
             phase, rank, hint = "|cff55ccff高锚待挂|r", 2, "下一件只露一件"
         else
@@ -1088,7 +1104,7 @@ local VIEWS = {
             { "影子底", 360, 76, function(r) return (not r.placeholder and (r.base or 0) > 0) and Silver(r.base) or (r.placeholder and "" or "-") end },
             { "倍率", 440, 56, function(r) return r.placeholder and "" or string.format("%.2f倍", r.mult or 0) end },
             { "下一口/锚", 500, 80, function(r) return (not r.placeholder and (r.ask or 0) > 0) and Silver(r.ask) or (r.placeholder and "" or "-") end },
-            { "售/流", 584, 64, function(r) return r.placeholder and "" or string.format("%d / %d", r.sales or 0, r.expiries or 0) end },
+            { "本梯售/流", 584, 64, function(r) return r.placeholder and "" or string.format("%d / %d", r.sales or 0, r.expiries or 0) end },
             { "提示", 652, 136, function(r) return r.placeholder and "" or (r.hint or "") end },
         },
     },
