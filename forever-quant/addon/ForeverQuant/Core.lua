@@ -44,7 +44,7 @@ function ForeverQuantAgent.PriceRule(op, price, target)
             if q.max_others ~= nil and others > q.max_others then ok = false end
             if q.max_unit_price ~= nil and px > q.max_unit_price then ok = false end
             if px > math.floor(tgt * q.max_frac + 1e-9) then ok = false end
-            local profit = math.floor(tgt * (1 - AH_CUT)) - px
+            local profit = math.floor(tgt * (1 - ((data and data.ah_cut) or 0.05))) - px
             if q.min_profit ~= nil and profit < q.min_profit then ok = false end
             if q.min_net_roi ~= nil and profit < px * q.min_net_roi then ok = false end
             if ok then return q end
