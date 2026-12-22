@@ -673,6 +673,7 @@ function ForeverQuantThin.Cfg()
     if c.maxLevel == nil then c.maxLevel = 3 end
     if c.minLevel == nil then c.minLevel = -2 end
     if c.shadowDays == nil then c.shadowDays = 7 end
+    if c.maxItems == nil then c.maxItems = 20 end          -- 实验仓总格数硬上限：正常生意优先，不让实验把背包/邮箱塞满
     c.weekday = c.weekday or { start = 18, finish = 2 }
     c.weekend = c.weekend or { start = 18, finish = 2 }
     c.states = c.states or {}
@@ -693,6 +694,7 @@ function ForeverQuantThin.Enable(on)
         end
     end
     ForeverQuantThin.Invalidate()
+    if on then ForeverQuantThin.SyncSlots() end
     return c
 end
 function ForeverQuantThin.Reset()
@@ -706,7 +708,7 @@ function ForeverQuantThin.GreenSuffix(item_id, suffix_id, name, quality)
     if quality == nil then quality = select(3, ItemInfo(item_id)) end
     return quality == nil or quality == 2
 end
-function ForeverQuantThin.EligibleHolding(h)
+function ForeverQuantThin.Structural(h)
     if not (h and h.name and h.item_id) then return false end
     if h.lowByUI or h.fixed or h.manual or h.ctl or h.vendor or (h.fail or 0) >= 2 then return false end
     local suffix = h.suffix_id or 0
@@ -716,6 +718,12 @@ function ForeverQuantThin.EligibleHolding(h)
     end
     if not ForeverQuantThin.GreenSuffix(h.item_id, suffix, h.name, select(3, ItemInfo(h.item_id))) then return false end
     return ForeverQuantThin.Arm(h.item_id, h.name) == "thin"
+end
+function ForeverQuantThin.EligibleHolding(h)
+    if not ForeverQuantThin.Structural(h) then return false end
+    if ForeverQuantThin.ShadowFor(h.name) <= 0 then return false end -- 没有近期实卖证据的不占实验格，直接走原基线
+    if h.thinSlot == nil and not h.thinOverflow then ForeverQuantThin.SyncSlots() end
+    return h.thinSlot == true
 end
 function ForeverQuantThin.ET(now)
     return date("!*t", (now or time()) + ForeverQuantThin.ET_OFFSET * 3600)
@@ -741,6 +749,7 @@ function ForeverQuantThin.SecondsToHarvest(now)
 end
 function ForeverQuantThin.Invalidate()
     ForeverQuantThin.openCache, ForeverQuantThin.openAt = nil, nil
+    ForeverQuantThin.shadowCache, ForeverQuantThin.shadowAt = nil, nil
 end
 function ForeverQuantThin.OpenCounts()
     local now = time()
@@ -776,8 +785,11 @@ function ForeverQuantThin.BuyBlocked(op)
     if not ForeverQuantThin.Active() or not op or op.guard or op.manual or op.marked == "want" or op.ctlBuy then return false end
     if not ForeverQuantThin.GreenSuffix(op.item_id, op.suffix_id, op.name, select(3, ItemInfo(op.item_id))) then return false end
     if ForeverQuantThin.Arm(op.item_id, op.name) ~= "thin" then return false end
+    if ForeverQuantThin.ShadowFor(op.name) <= 0 then return false end
+    ForeverQuantThin.SyncSlots()
     local held, open = ForeverQuantThin.Inventory(op.name)
-    return held + open >= (ForeverQuantThin.Cfg().target or 2)
+    local c = ForeverQuantThin.Cfg()
+    return held + open >= (c.target or 2) or ForeverQuantThin.SlotsUsed() >= (c.maxItems or 20)
 end
 -- 上架闸：返回 nil=不归薄盘管（走基线）；false=实验组当前不挂；true=实验组单挂高锚。
 function ForeverQuantThin.Decide(h)
@@ -860,6 +872,10 @@ function ForeverQuantThin.ShadowFor(name)
     local Lg = ForeverQuantLedger
     if not name or not (Lg and Lg.rows and ForeverQuantPricing) then return 0 end
     local c = ForeverQuantThin.Cfg()
+    local now = time()
+    if ForeverQuantThin.shadowAt ~= now then ForeverQuantThin.shadowCache, ForeverQuantThin.shadowAt = {}, now end
+    local hit = ForeverQuantThin.shadowCache and ForeverQuantThin.shadowCache[name]
+    if hit ~= nil then return hit end
     local since, ps = time() - (c.shadowDays or 7) * 86400, {}
     for _, r in ipairs(Lg.rows) do
         local bad = (r.posted or 0) >= ForeverQuantPricing.BAD_FROM and (r.posted or 0) <= ForeverQuantPricing.BAD_TO
@@ -869,9 +885,40 @@ function ForeverQuantThin.ShadowFor(name)
             if #ps >= 5 then break end
         end
     end
-    if #ps < 2 then return 0 end
-    table.sort(ps)
-    return ps[math.ceil(#ps / 2)]
+    local v = 0
+    if #ps >= 2 then
+        table.sort(ps)
+        v = ps[math.ceil(#ps / 2)]
+    end
+    ForeverQuantThin.shadowCache[name] = v
+    return v
+end
+function ForeverQuantThin.SlotsUsed()
+    local n = 0
+    for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do
+        if h.thinSlot and ForeverQuantThin.Structural(h) and ForeverQuantThin.ShadowFor(h.name) > 0 then n = n + 1 end
+    end
+    local c = ForeverQuantThin.Cfg()
+    for _, s in pairs(c.states or {}) do if s.awaiting then n = n + 1 end end
+    return n
+end
+-- 首次从满仓缩容时也用它：有近期实卖证据的持仓最多保留 maxItems 个实验格，其余把位置还给正常生意。
+function ForeverQuantThin.SyncSlots()
+    local c = ForeverQuantThin.Cfg()
+    if not c then return 0 end
+    local used = ForeverQuantThin.SlotsUsed()
+    for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do
+        if h.thinSlot == nil and not h.thinOverflow and ForeverQuantThin.Structural(h) and ForeverQuantThin.ShadowFor(h.name) > 0 then
+            if used < (c.maxItems or 20) then h.thinSlot = true; used = used + 1
+            else h.thinOverflow = true end
+        end
+    end
+    return used
+end
+do
+    local f = CreateFrame("Frame")
+    f:RegisterEvent("PLAYER_LOGIN")
+    f:SetScript("OnEvent", function() if ForeverQuantThin.Active() then pcall(ForeverQuantThin.SyncSlots) end end)
 end
 function ForeverQuantThin.Estimate(h)
     local c = ForeverQuantThin.Cfg()
@@ -962,8 +1009,8 @@ function ForeverQuantThin.ShortStatus()
     for _ in pairs(c.states or {}) do nLadder = nLadder + 1 end
     local phase = harvest and string.format("|cffff8040空盘收筹|r（%.1f小时后放货）", ForeverQuantThin.UntilRelease(now) / 3600)
         or string.format("|cff40ff40薄锚出货|r（%.1f小时后收筹）", ForeverQuantThin.SecondsToHarvest(now) / 3600)
-    return string.format("薄盘实验：|cff40ff40开|r · 哈希50%% · 美东%s %02d:%02d · %s · 仓%d件/%d种 · 阶梯%d种 · 限%d件",
-        day == "weekend" and "周末" or "周中", math.floor(hour), t.min, phase, nHeld, nState, nLadder, c.target or 2)
+    return string.format("薄盘实验：|cff40ff40开|r · 哈希50%% · 美东%s %02d:%02d · %s · 仓%d件/%d种 · 阶梯%d种 · 单SKU%d/总格%d",
+        day == "weekend" and "周末" or "周中", math.floor(hour), t.min, phase, nHeld, nState, nLadder, c.target or 2, c.maxItems or 20)
 end
 function ForeverQuantThin.TabText()
     return "薄盘实验·" .. (ForeverQuantThin.Active() and "开" or "关")
@@ -979,8 +1026,8 @@ function ForeverQuantThin.Status()
     local now = time()
     local harvest, day, hour = ForeverQuantThin.DayInfo(now)
     local prof = c[day] or { start = 18, finish = 2 }
-    return string.format("薄盘实验 v1：%s · 实验组哈希%d%%（同一item+全名固定）· 窗口 美东执行期=%s %02d时→%02d时 收筹/其余高锚 · 每SKU上限%d件 · 当前%s %.2f时，%s · 藏仓%d件/有状态SKU%d",
-        c.enabled and "开" or "关", 50, day == "weekend" and "周末" or "周中", prof.start or 18, prof.finish or 2, c.target or 2,
+    return string.format("薄盘实验 v1：%s · 实验组哈希%d%%（同一item+全名固定）· 窗口 美东执行期=%s %02d时→%02d时 收筹/其余高锚 · 每SKU上限%d件/总格上限%d件 · 当前%s %.2f时，%s · 藏仓%d件/有状态SKU%d",
+        c.enabled and "开" or "关", 50, day == "weekend" and "周末" or "周中", prof.start or 18, prof.finish or 2, c.target or 2, c.maxItems or 20,
         day == "weekend" and "周末" or "周中", hour, harvest and "空盘收筹中" or string.format("高锚出货期（距收筹还有%.1f小时）", ForeverQuantThin.SecondsToHarvest(now) / 3600), thinHeld, states)
 end
 local VIEWS = {
@@ -7737,11 +7784,7 @@ ForeverQuantModes.SellState = function()
     end
     if Trade.batch then return string.format("集中上架中：还剩 %d 件（点这里停）", inBag), true end
     if #hs == 0 then return "上架背包里的货", true end
-    if not nxt then
-        local hidden = ForeverQuantThin and ForeverQuantThin.HiddenCount and ForeverQuantThin.HiddenCount() or 0
-        if hidden > 0 then return string.format("薄盘窗口：%d 件藏仓，到点自动挂", hidden), false end
-        return string.format("%d 件待上架：不在背包", #hs), true       -- 还能点：再翻一遍背包找别的能上架的
-    end
+    if not nxt then return string.format("%d 件待上架：不在背包", #hs), true end       -- 还能点：再翻一遍背包找别的能上架的
     if not (AuctionHouseFrame and AuctionHouseFrame:IsShown()) then return string.format("%d 件待上架：先开拍卖行", inBag), false end
     if Trade.posting then return "正在挂……", false end
     if not PriceFresh(nxt) then return string.format("查同款价中……（%d 件）", inBag), inBag > 1 end      -- 多件时可以先点：价查好就开始挂

@@ -64,6 +64,7 @@ NOW = 0
 ForeverQuantDB.holdings = {}; ForeverQuantDB.priceLow = nil; ForeverQuantDB.thin = nil; ForeverQuantDB.ledger = {}
 ForeverQuantLedger.rows = {}
 ForeverQuantTrade.cancelQ = {}; ForeverQuantTrade.cancelAt = nil; ForeverQuantTrade.stock = nil; ForeverQuantTrade.stockAt = nil
+ForeverQuantThin.Invalidate()
 """)
 
     def h(self, iid, name, suffix=14312, cost=1000, target=5000):
@@ -108,6 +109,10 @@ ForeverQuantTrade.cancelQ = {}; ForeverQuantTrade.cancelAt = nil; ForeverQuantTr
         ciid = 77100 + int(ctrl.replace("测试腰带", ""))
         g.NOW = et(2026, 12, 21, 19)          # Monday EST harvest
         g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name), self.h(ciid, ctrl)], recursive=True)
+        g.ForeverQuantLedger.rows = self.L.table_from([
+            dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=600, dur=2, sold=g.NOW - 1000),
+            dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=700, dur=2, sold=g.NOW - 2000),
+        ], recursive=True)
         self.assertTrue(T.Postable(g.ForeverQuantDB.holdings[1]))    # 未启用实验时走基线
         self.assertTrue(T.Postable(g.ForeverQuantDB.holdings[2]))   # 对照组原逻辑照常挂
         g.ForeverQuantThin.Enable(True)
@@ -125,6 +130,10 @@ ForeverQuantTrade.cancelQ = {}; ForeverQuantTrade.cancelAt = nil; ForeverQuantTr
         ctrl = next(f"测试护腕{i}" for i in range(99, 198) if arm(77200 + i, f"测试护腕{i}") == "control")
         ciid = 77200 + int(ctrl.replace("测试护腕", ""))
         g.NOW = et(2026, 12, 21, 19)
+        g.ForeverQuantLedger.rows = self.L.table_from([
+            dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=600, dur=2, sold=g.NOW - 1000),
+            dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=700, dur=2, sold=g.NOW - 2000),
+        ], recursive=True)
         g.ForeverQuantThin.Enable(True)
         op = self.L.table_from(dict(item_id=iid, suffix_id=14312, name=name, strategy="GEAR", max_unit_price=1000, target_unit_price=5000), recursive=True)
         self.assertFalse(g.ForeverQuantThin.BuyBlocked(op))
@@ -197,6 +206,10 @@ ForeverQuantTrade.cancelQ = {}; ForeverQuantTrade.cancelAt = nil; ForeverQuantTr
         iid = 77400 + int(name.replace("测试披风", ""))
         g.NOW = et(2026, 12, 22, 16, 30)
         self.L.execute("ForeverQuantDB.walk = {on=true}")
+        g.ForeverQuantLedger.rows = self.L.table_from([
+            dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=600, dur=2, sold=g.NOW - 1000),
+            dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=700, dur=2, sold=g.NOW - 2000),
+        ], recursive=True)
         g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name)], recursive=True)
         self.assertFalse(g.ForeverQuantTrade.Postable(g.ForeverQuantDB.holdings[1]))
         g.NOW = et(2026, 12, 22, 15, 59)
@@ -226,6 +239,10 @@ ForeverQuantTrade.cancelQ = {}; ForeverQuantTrade.cancelAt = nil; ForeverQuantTr
         self.assertEqual(r.level, 0)
         self.assertIn("放货", r.hint)
         self.assertEqual(r.note.count("薄盘实验组"), 1)
+        label, can = g.ForeverQuantModes.SellState()
+        self.assertTrue(bool(can))
+        self.assertNotIn("藏仓", label)       # 实验状态只能在实验页出现，不能霸占普通「上架背包里的货」按钮
+        self.assertIn("待上架", label)
         cols = g.ForeverQuantDebugCols("thin")
         self.assertEqual(len(list(cols.values())), 8)
         self.assertIn(name, cols[1][4](r))
@@ -260,20 +277,62 @@ ForeverQuantTrade.cancelQ = {}; ForeverQuantTrade.cancelAt = nil; ForeverQuantTr
         self.assertEqual((b, ask), (0, 0))
         self.assertFalse(C.Price(g.ForeverQuantDB.holdings[1]))
         r = C.Rows()[1]
-        self.assertIn("无实卖", r.phaseText)
-        self.assertEqual(r.base, 0)
+        self.assertTrue(bool(r.placeholder))    # 没有实卖证据的货不再占实验页/实验格，回原基线
         # 7天外的旧成交、单笔成交都不够；两笔近7天正常实卖才形成影子，取中位。
         old = [dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=18400, took=600, dur=2, sold=g.NOW - 8 * 86400)] * 2
         g.ForeverQuantLedger.rows = self.L.table_from(old, recursive=True)
+        C.Invalidate()
         self.assertEqual(C.ShadowFor(name), 0)
         one = [dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=6000, took=600, dur=2, sold=g.NOW - 1000)]
         g.ForeverQuantLedger.rows = self.L.table_from(one, recursive=True)
+        C.Invalidate()
         self.assertEqual(C.ShadowFor(name), 0)
         two = one + [dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=4000, took=700, dur=2, sold=g.NOW - 2000)]
         g.ForeverQuantLedger.rows = self.L.table_from(two, recursive=True)
+        C.Invalidate()
         self.assertEqual(C.ShadowFor(name), 4000)       # 两笔取较低中位，保守
         self.assertTrue(C.Price(g.ForeverQuantDB.holdings[1]))
         self.assertEqual(g.ForeverQuantDB.holdings[1].post, 4800)
+
+    def test_global_experiment_slot_cap_releases_excess_to_normal_business(self):
+        g = self.g
+        C = g.ForeverQuantThin
+        g.NOW = et(2026, 12, 22, 3)
+        chosen, sold = [], []
+        iid = 77800
+        while len(chosen) < 30:
+            name = f"容量测试护腕{iid}"
+            if arm(iid, name) == "thin":
+                chosen.append((iid, name))
+                for ago in (1000, 2000):
+                    sold.append(dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=600, dur=2, sold=g.NOW - ago))
+            iid += 1
+        g.ForeverQuantLedger.rows = self.L.table_from(sold, recursive=True)
+        g.ForeverQuantDB.holdings = self.L.table_from([self.h(i, n) for i, n in chosen], recursive=True)
+        C.Enable(True)
+        slots = sum(1 for i in range(1, 31) if g.ForeverQuantDB.holdings[i].thinSlot)
+        overflow = sum(1 for i in range(1, 31) if g.ForeverQuantDB.holdings[i].thinOverflow)
+        self.assertEqual((slots, overflow), (20, 10))
+        self.assertEqual(C.SlotsUsed(), 20)
+        self.assertTrue(C.EligibleHolding(g.ForeverQuantDB.holdings[1]))
+        self.assertFalse(C.EligibleHolding(g.ForeverQuantDB.holdings[21]))     # 超出总格的已退回正常生意，不再是实验舱
+        self.assertIn("总格20", C.ShortStatus())
+        self.assertIn("总格上限20", C.Status())
+        # 总格满：有实卖证据的新候选也不再让实验组买；人工标记“要”和普通控件不受影响。
+        nid = chosen[-1][0] + 1
+        while arm(nid, f"容量测试护腕{nid}") != "thin": nid += 1
+        nname = f"容量测试护腕{nid}"
+        g.ForeverQuantLedger.rows = self.L.table_from(sold + [
+            dict(item_id=nid, suffix_id=14312, name=nname, status="sold", price=5000, took=600, dur=2, sold=g.NOW - 1000),
+            dict(item_id=nid, suffix_id=14312, name=nname, status="sold", price=5000, took=700, dur=2, sold=g.NOW - 2000),
+        ], recursive=True)
+        C.Invalidate()
+        op = self.L.table_from(dict(item_id=nid, suffix_id=14312, name=nname, strategy="GEAR"), recursive=True)
+        self.assertTrue(C.BuyBlocked(op))
+        op["marked"] = "want"
+        self.assertFalse(C.BuyBlocked(op))
+        # 退回正常生意的持仓仍能被普通流程卖出，不被实验窗口压住。
+        self.assertTrue(g.ForeverQuantTrade.Postable(g.ForeverQuantDB.holdings[21]))
 
     def test_anchor_with_saved_anchor_still_builds_recipe_index(self):
         # 重载后 Trade.recipeById 是临时表；老持仓带 h.anchor 时不能让 Slow/Behind 撞 nil。
