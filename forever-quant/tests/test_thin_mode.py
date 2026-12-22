@@ -203,6 +203,52 @@ ForeverQuantTrade.cancelQ = {}; ForeverQuantTrade.cancelAt = nil; ForeverQuantTr
         self.assertTrue(g.ForeverQuantTrade.Postable(g.ForeverQuantDB.holdings[1]))
         self.assertIn("薄盘实验", C.Status())
 
+    def test_dedicated_thin_view_renders_phase_shadow_price_and_tab(self):
+        g = self.g
+        C = g.ForeverQuantThin
+        name = next(f"测试长靴{i}" for i in range(99) if arm(77500 + i, f"测试长靴{i}") == "thin")
+        iid = 77500 + int(name.replace("测试长靴", ""))
+        g.NOW = et(2026, 12, 21, 19)          # Monday EST harvest
+        C.Enable(True)
+        g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name)], recursive=True)
+        rows = C.Rows()
+        self.assertGreaterEqual(len(list(rows.values())), 1)
+        r = rows[1]
+        self.assertEqual(r.name, name)
+        self.assertIn("空盘收筹", r.phaseText)
+        self.assertEqual(r.held, 1)
+        self.assertEqual(r.base, 5000)
+        self.assertEqual(r.ask, 6000)
+        self.assertEqual(r.level, 0)
+        self.assertIn("放货", r.hint)
+        self.assertEqual(r.note.count("薄盘实验组"), 1)
+        cols = g.ForeverQuantDebugCols("thin")
+        self.assertEqual(len(list(cols.values())), 8)
+        self.assertIn(name, cols[1][4](r))
+        self.assertIn("空盘收筹", cols[2][4](r))
+        self.assertEqual(cols[3][4](r), "1/0")
+        g.ForeverQuantDebugGo("thin")
+        self.assertIn("薄盘实验", C.TabText())
+        self.assertIn("开", C.TabText())
+        self.assertIn("空盘收筹", C.ShortStatus())
+        c = C.Cfg()
+        c.enabled = False
+        self.assertIn("关", C.TabText())
+        self.assertIn("关", C.ShortStatus())
+        g.ForeverQuantDB.holdings = self.L.table_from([], recursive=True)
+        c.states = self.L.table_from({}, recursive=True)
+        empty = C.Rows()
+        self.assertTrue(bool(empty[1].placeholder))
+        self.assertIn("暂无", cols[1][4](empty[1]))
+
+    def test_anchor_with_saved_anchor_still_builds_recipe_index(self):
+        # 重载后 Trade.recipeById 是临时表；老持仓带 h.anchor 时不能让 Slow/Behind 撞 nil。
+        g = self.g
+        g.ForeverQuantTrade.recipeById = None
+        h = self.L.table_from(dict(item_id=77600, suffix_id=14312, name="测试腰带", anchor=7000, target=5000), recursive=True)
+        self.assertEqual(g.ForeverQuantPricing.Anchor(h), 7000)
+        self.assertIsNotNone(g.ForeverQuantTrade.recipeById)
+
 
 if __name__ == "__main__":
     unittest.main()

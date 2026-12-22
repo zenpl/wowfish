@@ -795,6 +795,7 @@ function ForeverQuantThin.Price(h)
     if ForeverQuantThin.Decide(h) ~= true then return false end
     local c = ForeverQuantThin.Cfg()
     local s = ForeverQuantThin.State(h.name)
+    s.item_id, s.suffix_id = s.item_id or h.item_id, s.suffix_id or h.suffix_id
     if not s.base or s.base <= 0 then
         local own, fast = ForeverQuantPricing.OwnSold(h.name), ForeverQuantPricing.Fast(h.name)
         local base = math.max(own or 0, fast or 0)
@@ -846,6 +847,110 @@ function ForeverQuantThin.HiddenCount()
         if ForeverQuantThin.EligibleHolding(h) and ForeverQuantThin.Decide(h) == false then n = n + 1 end
     end
     return n
+end
+function ForeverQuantThin.UntilRelease(now)
+    local harvest, _, hour, _, prof = ForeverQuantThin.DayInfo(now)
+    if not harvest then return 0 end
+    local finish = prof.finish or 2
+    if hour < finish then return math.floor((finish - hour) * 3600) end
+    return math.floor((24 - hour + finish) * 3600)
+end
+function ForeverQuantThin.Estimate(h)
+    local c = ForeverQuantThin.Cfg()
+    local s = c.states[h.name]
+    local base = s and s.base
+    if not base or base <= 0 then
+        local own, fast = ForeverQuantPricing.OwnSold(h.name), ForeverQuantPricing.Fast(h.name)
+        base = math.max(own or 0, fast or 0)
+        if base <= 0 then base = ForeverQuantPricing.Anchor(h) or h.target or 0 end
+    end
+    local level = math.max(c.minLevel or -2, math.min(c.maxLevel or 3, s and s.level or 0))
+    local mult = 1 + (c.baseLift or 0.20) + (c.stepLift or 0.10) * level
+    if mult < 0.9 then mult = 0.9 end
+    local ask = base > 0 and math.max(100, math.floor(base * mult / 100) * 100) or 0
+    return base, ask, level, mult
+end
+-- 薄盘实验页：只列实验组的持仓/阶梯状态；对照组不在本表里，以免把对照行为也当成实验行为。
+function ForeverQuantThin.Rows()
+    local c = ForeverQuantThin.Cfg()
+    local out, groups = {}, {}
+    local now = time()
+    local harvest = ForeverQuantThin.DayInfo(now)
+    local openMap = ForeverQuantThin.OpenCounts()
+    for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do
+        if ForeverQuantThin.EligibleHolding(h) then
+            local g = groups[h.name]
+            if not g then
+                g = { name = h.name, item_id = h.item_id, suffix_id = h.suffix_id or 0, held = 0 }
+                groups[h.name] = g
+            end
+            g.held, g.first = g.held + 1, g.first or h
+        end
+    end
+    for name, s in pairs(c.states or {}) do
+        local g = groups[name]
+        if not g and s.item_id and s.item_id ~= 0 then
+            g = { name = name, item_id = s.item_id, suffix_id = s.suffix_id or 0, held = 0 }
+            groups[name] = g
+        end
+        if g then g.state = s end
+    end
+    for name, g in pairs(groups) do
+        local s = g.state or c.states[name]
+        local held, opened = g.held or 0, openMap[name] or 0
+        local base, ask, level, mult = ForeverQuantThin.Estimate({ name = name, item_id = g.item_id, suffix_id = g.suffix_id, target = g.first and g.first.target or 0 })
+        local phase, rank, hint
+        if s and s.awaiting then
+            phase, rank, hint = "|cff40ff40高锚在挂|r", 1, "卖一件→提一档"        -- 唯一在挂的那件；不追最低价
+        elseif held == 0 and opened == 0 then
+            phase, rank, hint = "|cffaaaaaa已清空|r", 9, "本轮已卖完"
+        elseif harvest then
+            phase, rank = "|cffff8040空盘收筹|r", 4
+            hint = string.format("%.1f小时后放货", ForeverQuantThin.UntilRelease(now) / 3600)
+        elseif held > 0 and ForeverQuantThin.SecondsToHarvest(now) <= ((ForeverQuantTrade.PostDur(g.first or {}) == 1) and 7200 or 28800) then
+            phase, rank, hint = "|cffffd040停挂等窗|r", 3, "快到收筹窗，不新挂"
+        elseif opened > 0 then
+            phase, rank, hint = "|cffffd040在挂|r", 2, "等外部成交"
+        elseif held > 0 then
+            phase, rank, hint = "|cff55ccff高锚待挂|r", 2, "下一件只露一件"
+        else
+            phase, rank, hint = "|cffaaaaaa待观察|r", 8, "等下一轮"
+        end
+        out[#out + 1] = {
+            name = name, item_id = g.item_id, suffix_id = g.suffix_id or 0,
+            phaseText = phase, rank = rank, hint = hint, held = held, open = opened,
+            base = base, ask = ask, level = level, mult = mult,
+            sales = s and s.sales or 0, expiries = s and s.expiries or 0,
+            note = string.format("薄盘实验组 SKU。影子底 %s；当前档位 %+d（%.2f倍），下口 %s；已成交 %d 次、流拍 %d 次；藏 %d 件、在挂 %d 件。",
+                SilverText(base), level, mult, SilverText(ask), s and s.sales or 0, s and s.expiries or 0, held, opened),
+        }
+    end
+    table.sort(out, function(a, b) return a.rank < b.rank or (a.rank == b.rank and a.name < b.name) end)
+    if #out == 0 then out[1] = { placeholder = true, noteText = "薄盘实验暂无持仓或阶梯记录。" } end
+    ForeverQuantThin.rows = out
+    return out
+end
+function ForeverQuantThin.ShortStatus()
+    local c = ForeverQuantThin.Cfg()
+    if not c or not c.enabled then return "薄盘实验 v1：|cffaaaaaa关|r · 哈希分组保留，当前全部按原基线 · /fq thin on 开启" end
+    local now = time()
+    local harvest, day, hour, t = ForeverQuantThin.DayInfo(now)
+    local nHeld, names, nState = 0, {}, 0
+    for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do
+        if ForeverQuantThin.EligibleHolding(h) then
+            nHeld = nHeld + 1
+            if not names[h.name] then names[h.name], nState = true, nState + 1 end
+        end
+    end
+    local nLadder = 0
+    for _ in pairs(c.states or {}) do nLadder = nLadder + 1 end
+    local phase = harvest and string.format("|cffff8040空盘收筹|r（%.1f小时后放货）", ForeverQuantThin.UntilRelease(now) / 3600)
+        or string.format("|cff40ff40薄锚出货|r（%.1f小时后收筹）", ForeverQuantThin.SecondsToHarvest(now) / 3600)
+    return string.format("薄盘实验：|cff40ff40开|r · 哈希50%% · 美东%s %02d:%02d · %s · 仓%d件/%d种 · 阶梯%d种 · 限%d件",
+        day == "weekend" and "周末" or "周中", math.floor(hour), t.min, phase, nHeld, nState, nLadder, c.target or 2)
+end
+function ForeverQuantThin.TabText()
+    return "薄盘实验·" .. (ForeverQuantThin.Active() and "开" or "关")
 end
 function ForeverQuantThin.Status()
     local c = ForeverQuantThin.Cfg()
@@ -965,6 +1070,26 @@ local VIEWS = {
             { "7天流拍/售", 480, 96, function(r) return r.note and "" or string.format("%d / %d", r.fails or 0, r.sold7 or 0) end },
             { "手动价", 582, 96, function(r) return (not r.note and r.manual) and Money(r.manual) or (r.note and "" or "自动") end },
             { "提示", 680, 120, function(r) return r.note and "" or (r.hint or "") end },
+        },
+    },
+    -- 薄盘实验：只列稳定哈希分到实验组的绿装后缀SKU；当前阶段、仓位、影子价、倍率与阶梯一目了然。
+    thin = {
+        list = function() return ForeverQuantThin.rows or {} end,
+        cols = {
+            { "物品（实验组）", 12, 186, function(r)
+                if r.placeholder then return r.noteText end
+                return "|cff1eff00[" .. (r.name or "?") .. "]|r"
+            end },
+            { "阶段", 202, 90, function(r) return r.placeholder and "" or (r.phaseText or "") end },
+            { "藏/挂", 296, 60, function(r)
+                if r.placeholder then return "" end
+                return string.format("%d/%d", r.held or 0, r.open or 0)
+            end },
+            { "影子底", 360, 76, function(r) return (not r.placeholder and (r.base or 0) > 0) and Silver(r.base) or (r.placeholder and "" or "-") end },
+            { "倍率", 440, 56, function(r) return r.placeholder and "" or string.format("%.2f倍", r.mult or 0) end },
+            { "下一口/锚", 500, 80, function(r) return (not r.placeholder and (r.ask or 0) > 0) and Silver(r.ask) or (r.placeholder and "" or "-") end },
+            { "售/流", 584, 64, function(r) return r.placeholder and "" or string.format("%d / %d", r.sales or 0, r.expiries or 0) end },
+            { "提示", 652, 136, function(r) return r.placeholder and "" or (r.hint or "") end },
         },
     },
     -- 蓝色武器：一共就一百来把，一把一把看它自己的价格（进货线 / 平时最低 / 高位 / 走货速度），不看后缀
@@ -1563,7 +1688,7 @@ VIEWS.blue.btn = MakeButton("刷新现价", 720, 100, function()
     Refresh()
 end, ROW2)
 VIEWS.blue.btn:Hide()
-local SCENE = { fish = "fish", de = "de", watch = "de", gear = "trade", recipe = "trade", ledger = "trade", tod = "trade", biz = "trade", blue = "trade", clearance = "trade" }
+local SCENE = { fish = "fish", de = "de", watch = "de", gear = "trade", recipe = "trade", ledger = "trade", tod = "trade", biz = "trade", blue = "trade", clearance = "trade", thin = "trade" }
 local lastMode = { fish = "fish", de = "de", trade = "gear" }
 local function Go(m) mode, offset = m, 0; lastMode[SCENE[m]] = m; Refresh() end
 ForeverQuantDebugGo = Go          -- 给测试用：逐个页签刷一遍，确认打开不报错
@@ -1572,9 +1697,10 @@ ForeverQuantDebugCalc = function(r) return VIEWS.tod.Calc(r) end
 ForeverQuantDebugTod = VIEWS.tod
 ForeverQuantDebugBlue = VIEWS.blue      -- 给 /fq perf 计时用
 ForeverQuantDebugCols = function(view) return VIEWS[view] and VIEWS[view].cols end
-local sceneFish = MakeTab("蹲点钓鱼", 10, 110, function() Go(lastMode.fish) end, ROW1, true)
-local sceneDe = MakeTab("分解套利", 124, 110, function() Go(lastMode.de) end, ROW1, true)
-local sceneTrade = MakeTab("倒卖套利", 238, 110, function() Go(lastMode.trade) end, ROW1, true)
+local sceneFish = MakeTab("蹲点钓鱼", 10, 88, function() Go(lastMode.fish) end, ROW1, true)
+local sceneDe = MakeTab("分解套利", 100, 90, function() Go(lastMode.de) end, ROW1, true)
+local sceneTrade = MakeTab("倒卖套利", 192, 90, function() if mode == "thin" then Go("gear") else Go(lastMode.trade) end end, ROW1, true)
+VIEWS.thin.tab = MakeTab("薄盘实验", 284, 116, function() Go("thin") end, ROW1, true)
 local tabGear = MakeTab("", 10, 110, function() Go("gear") end)
 -- 三页：蓝武、蓝甲（防具）、紫装（紫武+紫甲合并）。同一个页面（mode = "blue"）换名单，开关和预算共用。
 VIEWS.blue.tab = MakeTab("蓝武捡漏", 122, 104, function() ForeverQuantDB.blueKind = nil; Go("blue") end)
@@ -2794,14 +2920,14 @@ function Refresh()
         online and "|cff40ff40已连上|r" or (A and A.key and "|cffff6060没连上（自动功能都不会动）|r" or "|cffaaaaaa没有可用的按键|r")))
     tabGear:SetText(string.format("绿装捡漏 (%d)", #gearBudget))
     tabRecipe:SetText(string.format("掉落配方 (%d)", #recipes))
-    tabLedger:SetEnabled(mode ~= "ledger"); tabTod:SetEnabled(mode ~= "tod"); tabBiz:SetEnabled(mode ~= "biz"); VIEWS.clearance.tab:SetEnabled(mode ~= "clearance"); VIEWS.blue.tab:SetEnabled(mode ~= "blue" or VIEWS.blue.Armor() or VIEWS.blue.Epic()); VIEWS.blue.tabArmor:SetEnabled(mode ~= "blue" or not VIEWS.blue.Armor()); VIEWS.blue.tabEpic:SetEnabled(mode ~= "blue" or not VIEWS.blue.Epic())
+    tabLedger:SetEnabled(mode ~= "ledger"); tabTod:SetEnabled(mode ~= "tod"); tabBiz:SetEnabled(mode ~= "biz"); VIEWS.clearance.tab:SetEnabled(mode ~= "clearance"); VIEWS.thin.tab:SetEnabled(mode ~= "thin"); VIEWS.blue.tab:SetEnabled(mode ~= "blue" or VIEWS.blue.Armor() or VIEWS.blue.Epic()); VIEWS.blue.tabArmor:SetEnabled(mode ~= "blue" or not VIEWS.blue.Armor()); VIEWS.blue.tabEpic:SetEnabled(mode ~= "blue" or not VIEWS.blue.Epic())
     tabDe:SetText(string.format("今天划算的 (%d)", #deList))
     tabWatch:SetText(string.format("我常分解的 (%d)", #watches))
     tabGear:SetEnabled(mode ~= "gear"); tabRecipe:SetEnabled(mode ~= "recipe"); tabDe:SetEnabled(mode ~= "de")
     tabWatch:SetEnabled(mode ~= "watch")
     local scene = SCENE[mode]
-    sceneFish:SetEnabled(scene ~= "fish"); sceneDe:SetEnabled(scene ~= "de"); sceneTrade:SetEnabled(scene ~= "trade")
-    for b, sc in pairs({ [tabGear] = "trade", [tabRecipe] = "trade", [tabLedger] = "trade", [tabTod] = "trade", [tabBiz] = "trade", [VIEWS.clearance.tab] = "trade", [VIEWS.blue.tab] = "trade", [VIEWS.blue.tabArmor] = "trade", [VIEWS.blue.tabEpic] = "trade", [tabDe] = "de", [tabWatch] = "de" }) do
+    sceneFish:SetEnabled(scene ~= "fish"); sceneDe:SetEnabled(scene ~= "de"); sceneTrade:SetEnabled(scene ~= "trade" or mode == "thin")
+    for b, sc in pairs({ [tabGear] = "trade", [tabRecipe] = "trade", [tabLedger] = "trade", [tabTod] = "trade", [tabBiz] = "trade", [VIEWS.clearance.tab] = "trade", [VIEWS.thin.tab] = "trade", [VIEWS.blue.tab] = "trade", [VIEWS.blue.tabArmor] = "trade", [VIEWS.blue.tabEpic] = "trade", [tabDe] = "de", [tabWatch] = "de" }) do
         if sc == scene then b:Show() else b:Hide() end
     end
     -- 各场景自己的开关只在自己的页签里出现
@@ -2841,6 +2967,12 @@ function Refresh()
         list = ForeverQuantClearance.Rows()
         sub:SetText(ForeverQuantClearance.Summary())
         VIEWS.clearance.tab:SetText("滞销降价")
+    elseif mode == "thin" then
+        btnLive:Hide()
+        list = ForeverQuantThin.Rows()
+        sub:SetText(ForeverQuantThin.ShortStatus())
+        foot:SetText("收筹期空盘不挂；出货期每SKU只露1件，按自己实卖影子价上浮挂高锚。卖一件升一档，流拍降一档；到手后按同款重新开下一轮。")
+        VIEWS.thin.tab:SetText(ForeverQuantThin.TabText())
     elseif mode == "blue" then
         btnLive:Hide()
         local t
@@ -2908,6 +3040,7 @@ function Refresh()
     M.walkBtn:Set(M.walking(), "自动取信")
     if scene == "trade" then M.allBtn:Show() else M.allBtn:Hide() end
     VIEWS.blue.tab:SetText(string.format("蓝武捡漏 (%d)", data.blueBuyN or 0)); VIEWS.blue.tabArmor:SetText(string.format("蓝甲捡漏 (%d)", data.armorBuyN or 0)); VIEWS.blue.tabEpic:SetText(string.format("紫装捡漏 (%d)", data.epicBuyN or 0))
+    VIEWS.thin.tab:SetText(ForeverQuantThin.TabText())
     if mode == "blue" then
         local P, T = ForeverQuantPool, ForeverQuantTrade
         -- 这一页只放蓝装自己的开关；绿装的收起来
@@ -5656,12 +5789,12 @@ end
 --     5. 保护性收购（Pricing.Protect）：压在下面的只有一两件、每件都不超过卖货点的七成、买完后剩下的都在八成以上、预算够，才买。
 Pricing.WAIT = { min = 20000, big = 50000, frac = 0.8, buy = 0.7, sec = 1800, maxBuy = 2 }
 function Pricing.Anchor(h)                           -- 卖货点
-    if h.anchor then return h.anchor end
-    local a = ForeverQuantDB and ForeverQuantDB.anchor and ForeverQuantDB.anchor[h.name or ""]
     if not Trade.recipeById then
         Trade.recipeById = {}
         for _, r in ipairs(recipes) do Trade.recipeById[r.item_id] = r end
     end
+    if h.anchor then return h.anchor end
+    local a = ForeverQuantDB and ForeverQuantDB.anchor and ForeverQuantDB.anchor[h.name or ""]
     local rec = Trade.recipeById[h.item_id]
     return (a and a.p) or (rec and (rec.typ or 0) > 0 and rec.typ) or h.target or 0
 end
@@ -7728,6 +7861,7 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
             end
         end
         print("|cff55ccffFQ|r " .. ForeverQuantThin.Status())
+        if sub == "ui" or sub == "" then mode = "thin"; frame:Show(); Refresh() end
     elseif cmd == "sell" then
         ForeverQuantModes.Sell()
     elseif cmd == "unsell" then
