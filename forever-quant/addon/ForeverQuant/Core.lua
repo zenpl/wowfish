@@ -667,7 +667,7 @@ function ForeverQuantThin.Cfg()
         DB.thin = c
     end
     if c.enabled == nil then c.enabled = false end
-    if c.target == nil then c.target = 2 end
+    if c.target == nil or c.target < 8 then c.target = 8 end          -- 买断要果断：单SKU额度放大到8件，仍受全仓20格约束（旧存盘2自动迁到8）
     if c.baseLift == nil then c.baseLift = 0.20 end
     if c.stepLift == nil then c.stepLift = 0.10 end
     if c.maxLevel == nil then c.maxLevel = 3 end
@@ -788,7 +788,7 @@ function ForeverQuantThin.BuyBlocked(op)
     if ForeverQuantThin.ShadowFor(op.name) <= 0 then return false end
     local held, open = ForeverQuantThin.Inventory(op.name)
     local c = ForeverQuantThin.Cfg()
-    return held + open >= (c.target or 2) or ForeverQuantThin.SlotsUsed() >= (c.maxItems or 20)
+    return held + open >= (c.target or 8) or ForeverQuantThin.SlotsUsed() >= (c.maxItems or 20)
 end
 -- 上架闸：返回 nil=不归薄盘管（走基线）；false=实验组当前不挂；true=实验组单挂高锚。
 function ForeverQuantThin.Decide(h)
@@ -925,13 +925,13 @@ function ForeverQuantThin.SlotsUsed()
     for _, s in pairs(c.states or {}) do if s.awaiting then n = n + 1 end end
     return n
 end
--- 容量有限时重新选货：先每个SKU取一件，按绝对净差从高到低；没填满再用第二件。
+-- 容量有限时按每件绝对净差从高到低选，同一SKU可以连占多格（单SKU上限8），买断不犹豫。
 -- 在挂的 await 位先占格，剩下的格按同一规则重排；调仓/买到新品/卖出流拍后都重算。
 function ForeverQuantThin.SyncSlots()
     local c = ForeverQuantThin.Cfg()
     if not c then return 0 end
     local hs, cands, nameUse, awaiting = (ForeverQuantDB and ForeverQuantDB.holdings) or {}, {}, {}, 0
-    local maxN, per = c.maxItems or 20, c.target or 2
+    local maxN, per = c.maxItems or 20, c.target or 8
     for _, h in ipairs(hs) do
         h.thinSlot, h.thinOverflow = nil, nil
     end
@@ -948,11 +948,8 @@ function ForeverQuantThin.SyncSlots()
         return a.idx < b.idx
     end)
     local chosen, used = {}, awaiting
-    for _, x in ipairs(cands) do                         -- 第一轮：每个SKU最多一件，优先总净差
-        if used < maxN and (nameUse[x.name] or 0) == 0 then chosen[x], nameUse[x.name], used = true, 1, used + 1 end
-    end
-    for _, x in ipairs(cands) do                         -- 第二轮：有空位才给同SKU第二件
-        if not chosen[x] and used < maxN and (nameUse[x.name] or 0) < per then
+    for _, x in ipairs(cands) do                         -- 单SKU最多8件；高分同款可以连占，不在SKU间强行摊薄
+        if used < maxN and (nameUse[x.name] or 0) < per then
             chosen[x], nameUse[x.name], used = true, (nameUse[x.name] or 0) + 1, used + 1
         end
     end
@@ -1068,7 +1065,7 @@ function ForeverQuantThin.ShortStatus()
     local phase = harvest and string.format("|cffff8040空盘收筹|r（%.1f小时后放货）", ForeverQuantThin.UntilRelease(now) / 3600)
         or string.format("|cff40ff40薄锚出货|r（%.1f小时后收筹）", ForeverQuantThin.SecondsToHarvest(now) / 3600)
     return string.format("薄盘实验：|cff40ff40开|r · 哈希50%% · 美东%s %02d:%02d · %s · 仓%d件/%d种 · 阶梯%d种 · 单SKU%d/总格%d",
-        day == "weekend" and "周末" or "周中", math.floor(hour), t.min, phase, nHeld, nState, nLadder, c.target or 2, c.maxItems or 20)
+        day == "weekend" and "周末" or "周中", math.floor(hour), t.min, phase, nHeld, nState, nLadder, c.target or 8, c.maxItems or 20)
 end
 function ForeverQuantThin.TabText()
     return "薄盘实验·" .. (ForeverQuantThin.Active() and "开" or "关")
@@ -1085,7 +1082,7 @@ function ForeverQuantThin.Status()
     local harvest, day, hour = ForeverQuantThin.DayInfo(now)
     local prof = c[day] or { start = 18, finish = 2 }
     return string.format("薄盘实验 v1：%s · 实验组哈希%d%%（同一item+全名固定）· 窗口 美东执行期=%s %02d时→%02d时 收筹/其余高锚 · 每SKU上限%d件/总格上限%d件 · 当前%s %.2f时，%s · 藏仓%d件/有状态SKU%d",
-        c.enabled and "开" or "关", 50, day == "weekend" and "周末" or "周中", prof.start or 18, prof.finish or 2, c.target or 2, c.maxItems or 20,
+        c.enabled and "开" or "关", 50, day == "weekend" and "周末" or "周中", prof.start or 18, prof.finish or 2, c.target or 8, c.maxItems or 20,
         day == "weekend" and "周末" or "周中", hour, harvest and "空盘收筹中" or string.format("高锚出货期（距收筹还有%.1f小时）", ForeverQuantThin.SecondsToHarvest(now) / 3600), thinHeld, states)
 end
 local VIEWS = {

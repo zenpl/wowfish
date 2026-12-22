@@ -123,8 +123,11 @@ ForeverQuantThin.Invalidate()
         g.ForeverQuantThin.Enable(False)
         self.assertTrue(T.Postable(g.ForeverQuantDB.holdings[1]))
 
-    def test_target_two_blocks_extra_buys_for_experiment_only(self):
+    def test_target_eight_blocks_extra_buys_for_experiment_only(self):
         g = self.g
+        g.ForeverQuantDB.thin = self.L.table_from(dict(enabled=True, target=2), recursive=True)
+        self.assertEqual(g.ForeverQuantThin.Cfg().target, 8)       # 旧存盘的单SKU2自动迁移到8
+        g.ForeverQuantDB.thin = None
         name = next(f"测试护腕{i}" for i in range(99) if arm(77200 + i, f"测试护腕{i}") == "thin")
         iid = 77200 + int(name.replace("测试护腕", ""))
         ctrl = next(f"测试护腕{i}" for i in range(99, 198) if arm(77200 + i, f"测试护腕{i}") == "control")
@@ -137,7 +140,9 @@ ForeverQuantThin.Invalidate()
         g.ForeverQuantThin.Enable(True)
         op = self.L.table_from(dict(item_id=iid, suffix_id=14312, name=name, strategy="GEAR", max_unit_price=1000, target_unit_price=5000), recursive=True)
         self.assertFalse(g.ForeverQuantThin.BuyBlocked(op))
-        g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name), self.h(iid, name)], recursive=True)
+        g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name) for _ in range(7)], recursive=True)
+        self.assertFalse(g.ForeverQuantThin.BuyBlocked(op))
+        g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name) for _ in range(8)], recursive=True)
         self.assertTrue(g.ForeverQuantThin.BuyBlocked(op))
         self.assertIsNotNone(g.ForeverQuantDB.holdings[1])
         cop = self.L.table_from(dict(item_id=ciid, suffix_id=14312, name=ctrl, strategy="GEAR"), recursive=True)
@@ -362,14 +367,14 @@ ForeverQuantThin.Invalidate()
         expected = {n for i, n, cost in chosen if 0 < cost <= 2000}
         self.assertEqual(picked_names, expected)             # 绝对净差 top20；零成本/负净差/高成本全部落选
         self.assertEqual(C.SlotsUsed(), 20)
-        # 同SKU第二件的单位净差再高，也先让每个SKU占一格；20格里不放两件同SKU（除非SKU不足）。
+        # 买断要果断：同SKU多件高净差可以连占多格，不再强行每个SKU只给一件。
         best_i, best_n, _ = next(x for x in chosen if x[2] == 100)
         rows.append(dict(item_id=best_i, suffix_id=14312, name=best_n, cost=50, target=5000))
         g.ForeverQuantDB.holdings = self.L.table_from(rows, recursive=True)
         C.SyncSlots()
         same = [h for i, h in g.ForeverQuantDB.holdings.items() if h.name == best_n and h.thinSlot]
-        self.assertEqual(len(same), 1)
-        self.assertEqual(same[0].cost, 50)                   # 同SKU两份时也用总净差更高的那一件占格
+        self.assertEqual(len(same), 2)
+        self.assertEqual({int(h.cost) for h in same}, {50, 100})  # 新增的50c高净差同款也进格，挤掉原第20名
         self.assertEqual(C.SlotsUsed(), 20)
 
     def test_experiment_mail_held_in_inbox_during_harvest_and_released_for_sell_window(self):
