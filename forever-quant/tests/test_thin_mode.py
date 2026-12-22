@@ -1,0 +1,208 @@
+# -*- coding: utf-8 -*-
+"""薄盘实验模式（空盘收筹/高锚阶梯/约半SKU A-B）的 Lua 5.1 测试。"""
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from lupa import lua51
+
+ROOT = Path(__file__).resolve().parents[1]
+EST = timezone(timedelta(hours=-5))
+
+
+def et(y, m, d, hh, mm=0):
+    return int(datetime(y, m, d, hh, mm, tzinfo=EST).timestamp())
+
+
+def arm(item_id, name):
+    h = 5381
+    for ch in f"{item_id}:{name}".encode("utf-8"):
+        h = (h * 33 + ch) % 2147483647
+    return "thin" if h % 100 < 50 else "control"
+
+
+class ThinModeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.L = L = lua51.LuaRuntime(unpack_returned_tuples=True)
+        L.execute(r'''
+local function mock() local m = {}
+  return setmetatable(m, { __index = function(t, k) return function(...) return t end end, __call = function(t) return t end })
+end
+function CreateFrame() return mock() end
+UIParent, Minimap, WorldFrame, GameTooltip, AuctionHouseFrame = mock(), mock(), mock(), mock(), mock()
+UISpecialFrames = {}; function tinsert(t, v) table.insert(t, v) end
+NOW = 0
+function time() return NOW end; function date(fmt, t) return os.date(fmt, t) end
+function GetTime() return 100 end; function GetMoney() return 50000 end
+function print(...) LAST = table.concat({...}, " ") end
+function hooksecurefunc() end
+SlashCmdList = {}
+ERR_AUCTION_SOLD_S = "你的拍卖品%s已售出。"; ERR_AUCTION_EXPIRED_S = "你的拍卖品%s已过期。"
+ForeverQuantScan = { running = false }
+ForeverQuantDB = { ledger = {}, holdings = {}, log = {}, trade = {} }
+function UnitName() return "tester" end; function UnitGUID() return "Player-1" end; function GetRealmName() return "Realm" end
+QUALITY = {}
+C_Item = { GetItemInfo = function(id) return "物品" .. tostring(id), nil, QUALITY[id] or 2, 20, 15, nil, nil, nil, nil, nil, 10 end,
+           GetItemInfoInstant = function(id) return id, "", "", "", 1, 0, 0 end, GetItemCount = function() return 0 end }
+C_Container = { GetContainerNumFreeSlots = function() return 0 end, GetContainerNumSlots = function() return 0 end,
+                GetContainerItemInfo = function() return nil end, PickupContainerItem = function() end }
+function ClearCursor() end; function CursorHasItem() return false end; function DeleteCursorItem() end
+function UnitIsDeadOrGhost() return false end
+StaticPopupDialogs = {}
+StaticPopupShow = function() return nil end
+''')
+        L.execute((ROOT / "addon/ForeverQuantData/Recommendations.lua").read_text(encoding="utf-8"))
+        L.execute((ROOT / "addon/ForeverQuant/Core.lua").read_text(encoding="utf-8"))
+        cls.g = L.globals()
+        L.execute("ForeverQuantLedger.Build = function() return {} end")
+        L.execute("ForeverQuantAction.key = 'F6'; ForeverQuantAction.keyIdx = 1; ForeverQuantAction.Bind = function() end")
+
+    def setUp(self):
+        self.L.execute("""
+NOW = 0
+ForeverQuantDB.holdings = {}; ForeverQuantDB.priceLow = nil; ForeverQuantDB.thin = nil; ForeverQuantDB.ledger = {}
+ForeverQuantLedger.rows = {}
+ForeverQuantTrade.cancelQ = {}; ForeverQuantTrade.cancelAt = nil; ForeverQuantTrade.stock = nil; ForeverQuantTrade.stockAt = nil
+""")
+
+    def h(self, iid, name, suffix=14312, cost=1000, target=5000):
+        return dict(item_id=iid, suffix_id=suffix, name=name, cost=cost, target=target)
+
+    def test_stable_half_assignment(self):
+        C = self.g.ForeverQuantThin
+        self.assertEqual(C.Arm(12345, "测试之斥候腰带"), arm(12345, "测试之斥候腰带"))
+        thin = sum(C.Arm(i, f"测试装备{i}") == "thin" for i in range(1, 5001))
+        self.assertGreater(thin, 2300)
+        self.assertLess(thin, 2700)
+        # 与后缀ID无关，只依赖物品ID+全名；同一SKU在买入/流拍后不会换组。
+        self.assertEqual(C.Arm(12345, "测试之斥候腰带"), C.Arm(12345, "测试之斥候腰带"))
+
+    def test_us_eastern_weekday_weekend_and_windows(self):
+        C = self.g.ForeverQuantThin
+        self.g.NOW = et(2026, 12, 21, 19)      # Monday 19:00 EST
+        info = C.DayInfo(self.g.NOW)
+        harvest, day, hour = info[0], info[1], info[2]
+        self.assertTrue(bool(harvest)); self.assertEqual(day, "weekday")
+        self.g.NOW = et(2026, 12, 20, 19)      # Sunday 19:00 EST
+        info = C.DayInfo(self.g.NOW); harvest, day = info[0], info[1]
+        self.assertTrue(bool(harvest)); self.assertEqual(day, "weekend")
+        # Same China-date symptom: Monday 00:30 Beijing = Sunday 11:30 EST (weekend).
+        self.g.NOW = et(2026, 12, 20, 11, 30)
+        day = C.DayInfo(self.g.NOW)[1]
+        self.assertEqual(day, "weekend")
+        self.g.NOW = et(2026, 12, 22, 3)       # Tuesday 03:00 EST: sell window, still 15h to harvest
+        info = C.DayInfo(self.g.NOW); harvest, day = info[0], info[1]
+        self.assertFalse(bool(harvest)); self.assertEqual(day, "weekday")
+        self.assertEqual(C.SecondsToHarvest(self.g.NOW), 15 * 3600)
+        # 16:30 EST only 1.5h to 18:00 → 2小时挂单已不能新挂；15:59 still OK.
+        self.assertLess(C.SecondsToHarvest(et(2026, 12, 22, 16, 30)), 2 * 3600)
+        self.assertGreater(C.SecondsToHarvest(et(2026, 12, 22, 15, 59)), 2 * 3600)
+
+    def test_thin_arm_blocks_posting_in_harvest_but_control_and_off_do_not(self):
+        g = self.g
+        T = g.ForeverQuantTrade
+        name = next(f"测试腰带{i}" for i in range(99) if arm(77100 + i, f"测试腰带{i}") == "thin")
+        iid = 77100 + int(name.replace("测试腰带", ""))
+        ctrl = next(f"测试腰带{i}" for i in range(99, 198) if arm(77100 + i, f"测试腰带{i}") == "control")
+        ciid = 77100 + int(ctrl.replace("测试腰带", ""))
+        g.NOW = et(2026, 12, 21, 19)          # Monday EST harvest
+        g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name), self.h(ciid, ctrl)], recursive=True)
+        self.assertTrue(T.Postable(g.ForeverQuantDB.holdings[1]))    # 未启用实验时走基线
+        self.assertTrue(T.Postable(g.ForeverQuantDB.holdings[2]))   # 对照组原逻辑照常挂
+        g.ForeverQuantThin.Enable(True)
+        self.assertFalse(T.Postable(g.ForeverQuantDB.holdings[1]))
+        self.assertTrue(T.Postable(g.ForeverQuantDB.holdings[2]))
+        g.NOW = et(2026, 12, 22, 3)           # sell window
+        self.assertTrue(T.Postable(g.ForeverQuantDB.holdings[1]))
+        g.ForeverQuantThin.Enable(False)
+        self.assertTrue(T.Postable(g.ForeverQuantDB.holdings[1]))
+
+    def test_target_two_blocks_extra_buys_for_experiment_only(self):
+        g = self.g
+        name = next(f"测试护腕{i}" for i in range(99) if arm(77200 + i, f"测试护腕{i}") == "thin")
+        iid = 77200 + int(name.replace("测试护腕", ""))
+        ctrl = next(f"测试护腕{i}" for i in range(99, 198) if arm(77200 + i, f"测试护腕{i}") == "control")
+        ciid = 77200 + int(ctrl.replace("测试护腕", ""))
+        g.NOW = et(2026, 12, 21, 19)
+        g.ForeverQuantThin.Enable(True)
+        op = self.L.table_from(dict(item_id=iid, suffix_id=14312, name=name, strategy="GEAR", max_unit_price=1000, target_unit_price=5000), recursive=True)
+        self.assertFalse(g.ForeverQuantThin.BuyBlocked(op))
+        g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name), self.h(iid, name)], recursive=True)
+        self.assertTrue(g.ForeverQuantThin.BuyBlocked(op))
+        self.assertIsNotNone(g.ForeverQuantDB.holdings[1])
+        cop = self.L.table_from(dict(item_id=ciid, suffix_id=14312, name=ctrl, strategy="GEAR"), recursive=True)
+        self.assertFalse(g.ForeverQuantThin.BuyBlocked(cop))
+        op["marked"] = "want"
+        self.assertFalse(g.ForeverQuantThin.BuyBlocked(op))           # 人工点“要”不被实验限度拦住
+        op["marked"] = None; op["guard"] = True
+        self.assertFalse(g.ForeverQuantThin.BuyBlocked(op))
+
+    def test_anchor_price_ladder_and_one_visible_listing(self):
+        g = self.g
+        C = g.ForeverQuantThin
+        T = g.ForeverQuantTrade
+        name = next(f"测试护腿{i}" for i in range(99) if arm(77300 + i, f"测试护腿{i}") == "thin")
+        iid = 77300 + int(name.replace("测试护腿", ""))
+        g.NOW = et(2026, 12, 22, 3)
+        C.Enable(True)
+        # OwnSold/Fast read Ledger.rows directly; two normal 10-minute sales give base 5000c.
+        sold_rows = [dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=600, dur=2, sold=g.NOW - 1000),
+                     dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=700, dur=2, sold=g.NOW - 2000)]
+        g.ForeverQuantLedger.rows = self.L.table_from(sold_rows, recursive=True)
+        h1 = self.h(iid, name)
+        h2 = self.h(iid, name)
+        h3 = self.h(iid, name)
+        g.ForeverQuantDB.holdings = self.L.table_from([h1, h2], recursive=True)
+        live1, live2 = g.ForeverQuantDB.holdings[1], g.ForeverQuantDB.holdings[2]
+        self.assertTrue(T.Postable(live1))
+        self.assertTrue(C.Price(live1))
+        first_ask = live1.post
+        self.assertEqual(first_ask, 6000)       # base5000 × (1+0.20+0.10*0)=6000
+        # 真挂了以后 awaiting + 外部在挂 → 第二件不能跟着挂。
+        C.OnLedger("POST", name, first_ask)
+        open_rows = list(sold_rows) + [dict(item_id=iid, suffix_id=14312, name=name, status="open", price=first_ask, qty=1, posted=g.NOW)]
+        g.ForeverQuantLedger.rows = self.L.table_from(open_rows, recursive=True)
+        self.assertFalse(T.Postable(live2))
+        # 第一件卖掉：阶梯+1档；第二件下一口为6500，不允许再挂第二件。
+        C.OnLedger("SOLD", name, first_ask)
+        open_rows = [dict(r) for r in sold_rows] + [dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=first_ask, took=300, dur=2, sold=g.NOW)]
+        g.ForeverQuantLedger.rows = self.L.table_from(open_rows, recursive=True)
+        self.assertTrue(T.Postable(live2))
+        self.assertEqual(C.Cfg().states[name].level, 1)
+        self.assertTrue(C.Price(live2))
+        self.assertEqual(live2.post, 6500)
+        # 第二件流拍：降一档回0；第三件下一口回到6000。
+        C.OnLedger("POST", name, 6500)
+        open_rows = [dict(r) for r in sold_rows] + [dict(item_id=iid, suffix_id=14312, name=name, status="open", price=6500, qty=1, posted=g.NOW)]
+        g.ForeverQuantLedger.rows = self.L.table_from(open_rows, recursive=True)
+        g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name), self.h(iid, name)], recursive=True)
+        self.assertFalse(T.Postable(g.ForeverQuantDB.holdings[1]))
+        C.OnLedger("EXPIRED", name, 0)
+        self.assertEqual(C.Cfg().states[name].level, 0)
+        g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name), self.h(iid, name), self.h(iid, name)], recursive=True)
+        live3 = g.ForeverQuantDB.holdings[1]
+        # 该货已流拍回来：没有在挂；把旧的测试账页清掉，按剩余一件处理。
+        open_rows = [dict(r) for r in sold_rows if r["status"] == "sold"]
+        g.ForeverQuantLedger.rows = self.L.table_from(open_rows, recursive=True)
+        self.assertTrue(T.Postable(live3))
+        self.assertTrue(C.Price(live3))
+        self.assertEqual(live3.post, 6000)
+
+    def test_late_sell_window_and_status_no_data(self):
+        g = self.g
+        C = g.ForeverQuantThin
+        C.Enable(True)
+        name = next(f"测试披风{i}" for i in range(99) if arm(77400 + i, f"测试披风{i}") == "thin")
+        iid = 77400 + int(name.replace("测试披风", ""))
+        g.NOW = et(2026, 12, 22, 16, 30)
+        self.L.execute("ForeverQuantDB.walk = {on=true}")
+        g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name)], recursive=True)
+        self.assertFalse(g.ForeverQuantTrade.Postable(g.ForeverQuantDB.holdings[1]))
+        g.NOW = et(2026, 12, 22, 15, 59)
+        self.assertTrue(g.ForeverQuantTrade.Postable(g.ForeverQuantDB.holdings[1]))
+        self.assertIn("薄盘实验", C.Status())
+
+
+if __name__ == "__main__":
+    unittest.main()
