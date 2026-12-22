@@ -314,8 +314,9 @@ ForeverQuantThin.Invalidate()
         overflow = sum(1 for i in range(1, 31) if g.ForeverQuantDB.holdings[i].thinOverflow)
         self.assertEqual((slots, overflow), (20, 10))
         self.assertEqual(C.SlotsUsed(), 20)
-        self.assertTrue(C.EligibleHolding(g.ForeverQuantDB.holdings[1]))
-        self.assertFalse(C.EligibleHolding(g.ForeverQuantDB.holdings[21]))     # 超出总格的已退回正常生意，不再是实验舱
+        ov_idx = next(i for i in range(1, 31) if g.ForeverQuantDB.holdings[i].thinOverflow)
+        self.assertEqual(sum(1 for i in range(1, 31) if C.EligibleHolding(g.ForeverQuantDB.holdings[i])), 20)
+        self.assertFalse(C.EligibleHolding(g.ForeverQuantDB.holdings[ov_idx])) # 超出总格的已退回正常生意，不再是实验舱
         self.assertIn("总格20", C.ShortStatus())
         self.assertIn("总格上限20", C.Status())
         # 总格满：有实卖证据的新候选也不再让实验组买；人工标记“要”和普通控件不受影响。
@@ -332,7 +333,44 @@ ForeverQuantThin.Invalidate()
         op["marked"] = "want"
         self.assertFalse(C.BuyBlocked(op))
         # 退回正常生意的持仓仍能被普通流程卖出，不被实验窗口压住。
-        self.assertTrue(g.ForeverQuantTrade.Postable(g.ForeverQuantDB.holdings[21]))
+        self.assertTrue(g.ForeverQuantTrade.Postable(g.ForeverQuantDB.holdings[ov_idx]))
+
+    def test_capacity_ranks_by_absolute_shadow_spread_not_arrival_order(self):
+        g = self.g
+        C = g.ForeverQuantThin
+        g.NOW = et(2026, 12, 22, 3)
+        costs = [0, 4700, 4900] + [100 * i for i in range(1, 25)]
+        chosen, sold, rows = [], [], []
+        iid = 78000
+        while len(chosen) < len(costs):
+            name = f"择优测试护腕{iid}"
+            if arm(iid, name) == "thin":
+                idx = len(chosen)
+                chosen.append((iid, name, costs[idx]))
+                for ago in (1000, 2000):
+                    sold.append(dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=600, dur=2, sold=g.NOW - ago))
+                rows.append(dict(item_id=iid, suffix_id=14312, name=name, cost=costs[idx], target=5000))
+            iid += 1
+        self.assertEqual(len(rows), 27)
+        g.ForeverQuantLedger.rows = self.L.table_from(sold, recursive=True)
+        g.ForeverQuantDB.holdings = self.L.table_from(rows, recursive=True)
+        C.Enable(True)
+        held = g.ForeverQuantDB.holdings
+        picked = [held[i] for i in range(1, len(list(held.values())) + 1) if held[i].thinSlot]
+        self.assertEqual(len(picked), 20)
+        picked_names = {p.name for p in picked}
+        expected = {n for i, n, cost in chosen if 0 < cost <= 2000}
+        self.assertEqual(picked_names, expected)             # 绝对净差 top20；零成本/负净差/高成本全部落选
+        self.assertEqual(C.SlotsUsed(), 20)
+        # 同SKU第二件的单位净差再高，也先让每个SKU占一格；20格里不放两件同SKU（除非SKU不足）。
+        best_i, best_n, _ = next(x for x in chosen if x[2] == 100)
+        rows.append(dict(item_id=best_i, suffix_id=14312, name=best_n, cost=50, target=5000))
+        g.ForeverQuantDB.holdings = self.L.table_from(rows, recursive=True)
+        C.SyncSlots()
+        same = [h for i, h in g.ForeverQuantDB.holdings.items() if h.name == best_n and h.thinSlot]
+        self.assertEqual(len(same), 1)
+        self.assertEqual(same[0].cost, 50)                   # 同SKU两份时也用总净差更高的那一件占格
+        self.assertEqual(C.SlotsUsed(), 20)
 
     def test_experiment_mail_held_in_inbox_during_harvest_and_released_for_sell_window(self):
         g = self.g

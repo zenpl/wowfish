@@ -786,7 +786,6 @@ function ForeverQuantThin.BuyBlocked(op)
     if not ForeverQuantThin.GreenSuffix(op.item_id, op.suffix_id, op.name, select(3, ItemInfo(op.item_id))) then return false end
     if ForeverQuantThin.Arm(op.item_id, op.name) ~= "thin" then return false end
     if ForeverQuantThin.ShadowFor(op.name) <= 0 then return false end
-    ForeverQuantThin.SyncSlots()
     local held, open = ForeverQuantThin.Inventory(op.name)
     local c = ForeverQuantThin.Cfg()
     return held + open >= (c.target or 2) or ForeverQuantThin.SlotsUsed() >= (c.maxItems or 20)
@@ -850,6 +849,7 @@ function ForeverQuantThin.OnLedger(kind, name, price)
     elseif kind == "CANCEL" and s.awaiting then
         s.awaiting = nil
     end
+    if (kind == "SOLD" or kind == "EXPIRED" or kind == "CANCEL") and ForeverQuantThin.Active() then pcall(ForeverQuantThin.SyncSlots) end
 end
 function ForeverQuantThin.HiddenCount()
     if not ForeverQuantThin.Active() then return 0 end
@@ -909,24 +909,60 @@ function ForeverQuantThin.ShadowFor(name)
     ForeverQuantThin.shadowCache[name] = v
     return v
 end
+-- 一格实验仓只放一件：比较"以近期真实卖出价（扣5%拍卖行手续费）卖掉的绝对净差"，不是百分比ROI。
+-- 没成本/没近期实卖证据/预期净差<=0的，不配占限量的实验格。
+function ForeverQuantThin.SlotScore(h)
+    if not h or not ForeverQuantThin.Structural(h) then return nil end
+    local cost, base = tonumber(h.cost) or 0, ForeverQuantThin.ShadowFor(h.name)
+    if cost <= 0 or base <= 0 then return nil end
+    return math.floor(base * (1 - AH_CUT)) - cost
+end
 function ForeverQuantThin.SlotsUsed()
-    local n = 0
+    local n, c = 0, ForeverQuantThin.Cfg()
     for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do
-        if h.thinSlot and ForeverQuantThin.Structural(h) and ForeverQuantThin.ShadowFor(h.name) > 0 then n = n + 1 end
+        if h.thinSlot and ForeverQuantThin.Structural(h) and (tonumber(h.cost) or 0) > 0 and ForeverQuantThin.ShadowFor(h.name) > 0 then n = n + 1 end
     end
-    local c = ForeverQuantThin.Cfg()
     for _, s in pairs(c.states or {}) do if s.awaiting then n = n + 1 end end
     return n
 end
--- 首次从满仓缩容时也用它：有近期实卖证据的持仓最多保留 maxItems 个实验格，其余把位置还给正常生意。
+-- 容量有限时重新选货：先每个SKU取一件，按绝对净差从高到低；没填满再用第二件。
+-- 在挂的 await 位先占格，剩下的格按同一规则重排；调仓/买到新品/卖出流拍后都重算。
 function ForeverQuantThin.SyncSlots()
     local c = ForeverQuantThin.Cfg()
     if not c then return 0 end
-    local used = ForeverQuantThin.SlotsUsed()
-    for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do
-        if h.thinSlot == nil and not h.thinOverflow and ForeverQuantThin.Structural(h) and ForeverQuantThin.ShadowFor(h.name) > 0 then
-            if used < (c.maxItems or 20) then h.thinSlot = true; used = used + 1
-            else h.thinOverflow = true end
+    local hs, cands, nameUse, awaiting = (ForeverQuantDB and ForeverQuantDB.holdings) or {}, {}, {}, 0
+    local maxN, per = c.maxItems or 20, c.target or 2
+    for _, h in ipairs(hs) do
+        h.thinSlot, h.thinOverflow = nil, nil
+    end
+    for name, s in pairs(c.states or {}) do
+        if s.awaiting then awaiting, nameUse[name] = awaiting + 1, (nameUse[name] or 0) + 1 end
+    end
+    for _, h in ipairs(hs) do
+        local score = ForeverQuantThin.SlotScore(h)
+        if score and score > 0 then cands[#cands + 1] = { h = h, name = h.name, score = score, idx = #cands + 1 } end
+    end
+    table.sort(cands, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        if a.name ~= b.name then return a.name < b.name end
+        return a.idx < b.idx
+    end)
+    local chosen, used = {}, awaiting
+    for _, x in ipairs(cands) do                         -- 第一轮：每个SKU最多一件，优先总净差
+        if used < maxN and (nameUse[x.name] or 0) == 0 then chosen[x], nameUse[x.name], used = true, 1, used + 1 end
+    end
+    for _, x in ipairs(cands) do                         -- 第二轮：有空位才给同SKU第二件
+        if not chosen[x] and used < maxN and (nameUse[x.name] or 0) < per then
+            chosen[x], nameUse[x.name], used = true, (nameUse[x.name] or 0) + 1, used + 1
+        end
+    end
+    for _, x in ipairs(cands) do
+        if chosen[x] then x.h.thinSlot, x.h.thinOverflow = true, nil
+        else x.h.thinSlot, x.h.thinOverflow = nil, true end
+    end
+    for _, h in ipairs(hs) do
+        if h.thinSlot == nil and h.thinOverflow == nil and ForeverQuantThin.Structural(h) and ForeverQuantThin.ShadowFor(h.name) > 0 then
+            h.thinOverflow = true                           -- 证据有但净差<=0/缺成本：不占限量实验格，回正常生意
         end
     end
     return used
@@ -962,6 +998,8 @@ function ForeverQuantThin.Rows()
                 groups[h.name] = g
             end
             g.held, g.first = g.held + 1, g.first or h
+            local sc = ForeverQuantThin.SlotScore(h) or 0
+            if not g.score or sc > g.score then g.score = sc end
         end
     end
     for name, s in pairs(c.states or {}) do
@@ -998,13 +1036,17 @@ function ForeverQuantThin.Rows()
         out[#out + 1] = {
             name = name, item_id = g.item_id, suffix_id = g.suffix_id or 0,
             phaseText = phase, rank = rank, hint = hint, held = held, open = opened,
-            base = base, ask = ask, level = level, mult = mult,
+            base = base, ask = ask, level = level, mult = mult, score = g.score or 0,
             sales = s and s.sales or 0, expiries = s and s.expiries or 0,
             note = string.format("薄盘实验组 SKU。影子底 %s；当前档位 %+d（%.2f倍），下口 %s；已成交 %d 次、流拍 %d 次；藏 %d 件、在挂 %d 件。",
                 SilverText(base), level, mult, SilverText(ask), s and s.sales or 0, s and s.expiries or 0, held, opened),
         }
     end
-    table.sort(out, function(a, b) return a.rank < b.rank or (a.rank == b.rank and a.name < b.name) end)
+    table.sort(out, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        if (a.score or 0) ~= (b.score or 0) then return (a.score or 0) > (b.score or 0) end
+        return a.name < b.name
+    end)
     if #out == 0 then out[1] = { placeholder = true, noteText = "薄盘实验暂无持仓或阶梯记录。" } end
     ForeverQuantThin.rows = out
     return out
