@@ -24,15 +24,15 @@ def load(path=None, now=None):
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"version": 1, "generated_at": 0, "rules": []}
+        return {"version": 1, "generated_at": 0, "rules": [], "price_rules": []}
     if not isinstance(raw, dict) or raw.get("version") != 1:
-        return {"version": 1, "generated_at": 0, "rules": []}
+        return {"version": 1, "generated_at": 0, "rules": [], "price_rules": []}
     now = time.time() if now is None else now
     try:
         if raw.get("expires_at") and float(raw["expires_at"]) <= now:
-            return {"version": 1, "generated_at": 0, "rules": [], "expired": True}
+            return {"version": 1, "generated_at": 0, "rules": [], "price_rules": [], "expired": True}
     except (TypeError, ValueError):
-        return {"version": 1, "generated_at": 0, "rules": []}
+        return {"version": 1, "generated_at": 0, "rules": [], "price_rules": []}
     rules = []
     for r in raw.get("rules") or []:
         if not isinstance(r, dict) or r.get("action") not in ("skip", "watch", "boost", "control", "approve"):
@@ -86,9 +86,50 @@ def load(path=None, now=None):
         if expires is not None:
             out["expires_at"] = int(expires)
         rules.append(out)
+    price_rules = []
+    for q in raw.get("price_rules") or []:
+        if not isinstance(q, dict) or q.get("strategy") != "BLUE":
+            continue
+        try:
+            frac = float(q.get("max_frac") or 0)
+            expires = float(q["expires_at"]) if q.get("expires_at") is not None else None
+        except (TypeError, ValueError):
+            continue
+        if not (0.05 <= frac <= 1.2) or (expires is not None and expires <= now):
+            continue
+        out = {"strategy": "BLUE", "max_frac": round(frac, 5), "id": str(q.get("id") or "rule")[:60],
+               "reason": str(q.get("reason") or "")[:300]}
+        for key in ("armor", "epic", "careful"):
+            if key in q and isinstance(q[key], bool):
+                out[key] = q[key]
+        if q.get("tier") in ("A", "B", "C"):
+            out["tier"] = q["tier"]
+        for key, lo, hi, integer in (("min_spd", 0, 1e6, False), ("max_spd", 0, 1e6, False),
+                                     ("min_others", 0, 1000, True), ("max_others", 0, 1000, True),
+                                     ("min_net_roi", 0, 10, False), ("min_profit", 0, 1e9, True),
+                                     ("max_unit_price", 1, 1e12, True)):
+            if q.get(key) is not None:
+                try:
+                    val = int(q[key]) if integer else float(q[key])
+                except (TypeError, ValueError):
+                    continue
+                if lo <= val <= hi:
+                    out[key] = val
+        for key in ("experiment_id", "hypothesis"):
+            if q.get(key):
+                out[key] = str(q[key])[:300]
+        if q.get("review_at") is not None:
+            try:
+                out["review_at"] = int(float(q["review_at"]))
+            except (TypeError, ValueError):
+                pass
+        if expires is not None:
+            out["expires_at"] = int(expires)
+        price_rules.append(out)
     return {"version": 1, "generated_at": int(raw.get("generated_at") or now),
             "expires_at": int(raw["expires_at"]) if raw.get("expires_at") else None,
-            "notes": str(raw.get("notes") or "")[:500], "rules": rules[:100]}
+            "notes": str(raw.get("notes") or "")[:500], "rules": rules[:100],
+            "price_rules": price_rules[:100]}
 
 
 def lua(v):

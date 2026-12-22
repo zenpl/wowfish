@@ -56,6 +56,22 @@ class AgentPolicyTests(unittest.TestCase):
                 self.assertEqual(agentpolicy.main(["install", str(old)]), 3)
             self.assertEqual(agentpolicy.load()["rules"][0]["item_id"], 42)
 
+    def test_price_rules_are_validated_bounded_and_expire(self):
+        p = self.write({"version": 1, "expires_at": 500, "rules": [], "price_rules": [
+            {"id": "blue-armor-B", "strategy": "BLUE", "armor": True, "careful": False, "tier": "B",
+             "min_spd": 15, "max_others": 6, "max_frac": 0.75, "min_net_roi": 0.2,
+             "max_unit_price": 110000, "expires_at": 400, "reason": "实测赢家"},
+            {"id": "bad", "strategy": "BLUE", "max_frac": 9},          # 比例超界，丢弃
+            {"id": "wrong-strategy", "strategy": "GEAR", "max_frac": 0.6},
+        ]})
+        got = agentpolicy.load(p, now=100)
+        self.assertEqual(len(got["price_rules"]), 1)
+        q = got["price_rules"][0]
+        self.assertEqual((q["tier"], q["armor"], q["careful"], q["max_unit_price"]), ("B", True, False, 110000))
+        self.assertIn('["price_rules"]', agentpolicy.lua(got))
+        self.assertEqual(agentpolicy.load(p, now=401)["price_rules"], [])
+        self.assertEqual(agentpolicy.load(p, now=501)["price_rules"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

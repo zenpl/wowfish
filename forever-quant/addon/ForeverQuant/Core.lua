@@ -23,6 +23,34 @@ function ForeverQuantAgent.Controls(name)
     end
     return false
 end
+function ForeverQuantAgent.PriceRule(op, price, target)
+    -- 智能层只写“什么条件下值得买”的价格函数；每一轮用当前同款实时中位价/参照重算，不记住上次批准价。
+    local p = rawget(_G, "ForeverQuantAgentPolicy")
+    if type(p) ~= "table" or type(op) ~= "table" then return nil end
+    local now, px = time(), tonumber(price or op.max_unit_price) or 0
+    local tgt = tonumber(target or op.target_unit_price) or 0
+    if px <= 0 or tgt <= 0 then return nil end
+    for _, q in ipairs(p.price_rules or {}) do
+        local ends, ok = tonumber(q.expires_at), q.strategy == "BLUE" and op.strategy == "BLUE"
+        if ok and (ends == nil or now <= ends) then
+            if q.armor ~= nil and ((op.armor and true or false) ~= q.armor) then ok = false end
+            if q.epic ~= nil and ((op.epic and true or false) ~= q.epic) then ok = false end
+            if q.careful ~= nil and ((op.careful and true or false) ~= q.careful) then ok = false end
+            if q.tier ~= nil and q.tier ~= op.tier then ok = false end
+            local spd, others = tonumber(op.spd) or 0, tonumber(op.others) or 0
+            if q.min_spd ~= nil and spd < q.min_spd then ok = false end
+            if q.max_spd ~= nil and spd > q.max_spd then ok = false end
+            if q.min_others ~= nil and others < q.min_others then ok = false end
+            if q.max_others ~= nil and others > q.max_others then ok = false end
+            if q.max_unit_price ~= nil and px > q.max_unit_price then ok = false end
+            if px > math.floor(tgt * q.max_frac + 1e-9) then ok = false end
+            local profit = math.floor(tgt * (1 - AH_CUT)) - px
+            if q.min_profit ~= nil and profit < q.min_profit then ok = false end
+            if q.min_net_roi ~= nil and profit < px * q.min_net_roi then ok = false end
+            if ok then return q end
+        end
+    end
+end
 local gearAll = data.opportunities or {}
 local gearBudget = {}
 for _, op in ipairs(gearAll) do if op.affordable then gearBudget[#gearBudget + 1] = op end end
@@ -161,11 +189,12 @@ local function Verdict(op, raw)
     if op.strategy == "BLUE" then
         local P = ForeverQuantPool
         local price = op.max_unit_price or 0
-        -- 定时复盘也能按 SKU 复核蓝武/蓝甲/紫武/紫甲：approve 可覆盖旧的“同款参照不足”、
-        -- nobuy 和人工不要等历史偏好；蓝装各档预算/单件上限/总额仍强制。
+        -- 实时价格条件（首选）：每轮用当前实时中位价/历史参照重算，由智能设定的品类价格函数决定。
+        local priceRule = ForeverQuantAgent and ForeverQuantAgent.PriceRule(op)
+        -- approve 只留作特殊例外：可覆盖旧“同款参照不足”/nobuy/人工不要，蓝装预算仍强制。
         local agentOk = agent and agent.action == "approve"
         local cap = agentOk and tonumber(agent.max_unit_price) or nil
-        local evidenceOk = op.blueAuto or (cap and price > 0 and price <= cap)
+        local evidenceOk = op.blueAuto or priceRule or (cap and price > 0 and price <= cap)
         if evidenceOk and P and P.BudgetOk(op.tier, price, op.epic, op.recipe, op.careful) then return "buy" end
         return "look"
     end
@@ -3611,7 +3640,7 @@ function Pool.Size() return #Pool.Build() end
 -- 只管自己设进去的偏好（记在存盘的 favSet 里），你手动收藏的不动；池子里放不进偏好的（满了）照旧逐件查。
 local function FavKey(id, suffix) return id .. ":" .. (suffix or 0) end
 local function PoolCheap(kn, price)                         -- 这个价值不值得细查 / 做成候选
-    if kn.blue then return price <= kn.line end             -- 蓝色武器：低于买入线（参照卖价的六成）
+    if kn.blue then return price <= kn.line or kn.agentPrice ~= nil end -- 蓝色武器：低于实时买入线，或满足智能价格函数
     local own = price <= Trade.FAST.maxPrice and Trade.Fast(kn.name)                   -- 老主顾：按自己的成交价，1.6 倍就够
     if own and own >= price * Trade.FAST.gap and math.floor(own * (1 - AH_CUT)) - price >= POOL_MIN_PROFIT then return true end
     return price * POOL_GAP <= kn.target and math.floor(kn.target * (1 - AH_CUT)) - price >= POOL_MIN_PROFIT
@@ -3774,6 +3803,10 @@ function Pool.Judge(e, prices)
         kn.target, kn.line, kn.wall, kn.others = wall, math.floor(wall * (Pool.BUDGET.frac[kn.careful and "C" or kn.tier or "C"] or BLUE_FRAC)), wall, n
         if kn.ctl then kn.target, kn.line = kn.ctl.ask, kn.ctl.bid end      -- 控价的货不看别人挂多少：低于收货线就提醒
         if kn.bid then kn.line = kn.bid end                                 -- 你定了收购价的配方：线就是你定的价，不看别人挂多少
+        kn.agentPrice = ForeverQuantAgent and ForeverQuantAgent.PriceRule(
+            { strategy = "BLUE", item_id = kn.id, max_unit_price = low, target_unit_price = kn.target,
+              tier = kn.tier or "C", armor = kn.armor, epic = kn.epic, careful = kn.careful,
+              spd = e.spd, others = kn.others }) or nil
     end
     if kn.blue then
         local cp = Pool.Corner(kn, e.spd, prices)
@@ -3829,6 +3862,7 @@ function Pool.Judge(e, prices)
         op.reason = string.format("|cff0070dd%s（%s）|r 另 %d 件的中位价 %s，这件只有它的 %d%%%s", kn.recipe and "掉落配方" or kn.armor and "蓝色防具" or "蓝色武器", kn.blue, kn.others or 0, SilverText(kn.target), math.floor(low * 100 / kn.target + 0.5),
             (kn.nobuy and " · 高价紫装，只提醒不买") or (not op.blueAuto and " · 可比的太少，只提醒") or (not kn.ctl and select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) and (" · " .. select(2, Pool.BudgetOk(kn.tier, low, kn.epic, kn.recipe, kn.careful)) .. "，只提醒")) or "")
         op.tier = kn.tier or "C"
+        op.armor, op.spd, op.others = kn.armor and true or false, e.spd, kn.others
         op.epic, op.recipe, op.careful, op.nobuy = kn.epic, kn.recipe, kn.careful, kn.nobuy
         if kn.bid then                                               -- 你定的收购价：算你亲手买的，不看开关、不占蓝装预算、不要求有同款可比
             op.bid, op.manual, op.blueAuto = kn.bid, true, true

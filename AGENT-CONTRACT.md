@@ -50,6 +50,31 @@
 
 每轮复盘报告必须有单独一节“常识与消息面（含来源/日期/证据等级/影响与实验）”。这一节不能是装饰性或泛泛而谈，至少要回答：有没有新消息？它改变了哪个品类的供需？我们准备据此试探什么、如何证伪、风险多大。若本轮未发现可执行信号，也要写明查了哪些来源、为什么没有动作。
 
+## 1.4 蓝紫装：智能写实时价格条件，不做静态 SKU 许可证
+
+蓝武、蓝甲、紫武、紫甲的主要决策应是**每轮对当前价格套用价格函数**；不能用“历史批准过的 SKU 名单”代替价格判断。智能通过 `price_rules` 声明条件，脚本每次扫描用最新 `target_unit_price`（当前同款中位价/历史参照的较低者，随行情变化）和当前最低卖价重新计算，不保存上次批准价。
+
+```json
+{
+  "price_rules": [{
+    "id": "blue-armor-B-liquid",
+    "strategy": "BLUE",
+    "armor": true, "careful": false, "tier": "B",
+    "min_spd": 15,
+    "max_frac": 0.75,
+    "min_net_roi": 0.20,
+    "max_unit_price": 110000,
+    "expires_at": 1797904829,
+    "experiment_id": "FQ-20261222-BA1",
+    "hypothesis": "...", "review_at": 1797903029, "reason": "实测..."
+  }]
+}
+```
+
+全部条件为 AND；`price<=floor(实时target*max_frac)`、`profit=floor(target*(1-抽成))-price`、`profit/price>=min_net_roi`；可选 `min_profit`；可选 `min_others/max_others`（当前其他同款挂单数）、`min_spd/max_spd`（日销）、`max_unit_price` 硬上限；可选 `armor/epic/careful/tier` 品类范围。整条规则和每条规则都有 `expires_at`，默认短周期，最多100条；仍需通过蓝装各档预算/单件/总额。价格高于实时线时即使上次批准过也不买；目标价随行情变了阈值随之变化。
+
+`approve` 仅保留给价格函数表达不了的极少数例外（如特殊物品），不再作为蓝紫常规策略。智能应在报告对比价格规则触发、成交与基线；没有触发先看是不是价格未到线，而不是续期 SKU 白名单。
+
 ## 2. 一次完整循环
 
 ```
