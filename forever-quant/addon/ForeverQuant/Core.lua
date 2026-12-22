@@ -859,6 +859,22 @@ function ForeverQuantThin.HiddenCount()
     end
     return n
 end
+-- 实验仓里的货在收筹窗口（以及收盘前2小时的停挂期）就留在信箱，不取出来占背包；到出货窗口正常取。
+-- 只认仍然占着实验格的货；已经退回正常生意的货和普通库存照旧自动取。货款永远优先取走，不受此限。
+function ForeverQuantThin.HoldInMail(h)
+    if not ForeverQuantThin.Active() or not h or not h.name then return false end
+    if not ForeverQuantThin.EligibleHolding(h) then return false end
+    local dur = (ForeverQuantTrade.PostDur(h) == 1) and 7200 or 28800
+    if ForeverQuantThin.SecondsToHarvest(time()) > dur then return false end
+    return not (ForeverQuantTrade.InBags and ForeverQuantTrade.InBags(h))
+end
+function ForeverQuantThin.HoldMailName(name)
+    if not name or not ForeverQuantThin.Active() then return false end
+    for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do
+        if h.name == name and ForeverQuantThin.HoldInMail(h) then return true end
+    end
+    return false
+end
 function ForeverQuantThin.UntilRelease(now)
     local harvest, _, hour, _, prof = ForeverQuantThin.DayInfo(now)
     if not harvest then return 0 end

@@ -1835,7 +1835,10 @@ do
     function W.Pending()
         local n, copper, T = 0, 0, ForeverQuantTrade
         for _, h in ipairs((ForeverQuantDB and ForeverQuantDB.holdings) or {}) do
-            if not h.vendor and (h.fail or 0) < 2 and not (T and T.InBags and T.InBags(h)) then n, copper = n + 1, copper + (h.post or h.target or 0) end
+            local leave = ForeverQuantThin and ForeverQuantThin.HoldInMail and ForeverQuantThin.HoldInMail(h)
+            if not h.vendor and (h.fail or 0) < 2 and not (T and T.InBags and T.InBags(h)) and not leave then
+                n, copper = n + 1, copper + (h.post or h.target or 0)
+            end
         end
         return n, copper / 10000
     end
@@ -1969,7 +1972,13 @@ do
             local _, _, _, _, money, cod, _, hasItem = GetInboxHeaderInfo(i)
             if (cod or 0) == 0 then
                 if (money or 0) > 0 then TakeInboxMoney(i) return true end
-                if hasItem and free > 1 then AutoLootMailItem(i) return true end
+                if hasItem and free > 1 then
+                    local leave
+                    if ForeverQuantThin and ForeverQuantThin.HoldMailName and GetInboxItem then
+                        leave = ForeverQuantThin.HoldMailName(GetInboxItem(i, 1))
+                    end
+                    if not leave then AutoLootMailItem(i) return true end
+                end
             end
         end
         return false, free

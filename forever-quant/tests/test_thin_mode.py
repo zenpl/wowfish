@@ -334,6 +334,30 @@ ForeverQuantThin.Invalidate()
         # 退回正常生意的持仓仍能被普通流程卖出，不被实验窗口压住。
         self.assertTrue(g.ForeverQuantTrade.Postable(g.ForeverQuantDB.holdings[21]))
 
+    def test_experiment_mail_held_in_inbox_during_harvest_and_released_for_sell_window(self):
+        g = self.g
+        C = g.ForeverQuantThin
+        name = next(f"测试邮袋{i}" for i in range(99) if arm(77900 + i, f"测试邮袋{i}") == "thin")
+        iid = 77900 + int(name.replace("测试邮袋", ""))
+        g.NOW = et(2026, 12, 21, 19)          # Monday EST harvest
+        self.L.execute("ForeverQuantDB.walk = {on=true}")
+        g.ForeverQuantLedger.rows = self.L.table_from([
+            dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=600, dur=2, sold=g.NOW - 1000),
+            dict(item_id=iid, suffix_id=14312, name=name, status="sold", price=5000, took=700, dur=2, sold=g.NOW - 2000),
+        ], recursive=True)
+        g.ForeverQuantDB.holdings = self.L.table_from([self.h(iid, name)], recursive=True)
+        h = g.ForeverQuantDB.holdings[1]
+        C.Enable(True)
+        self.assertTrue(bool(C.HoldInMail(h)))
+        self.assertTrue(bool(C.HoldMailName(name)))
+        g.NOW = et(2026, 12, 22, 3)          # sell window
+        self.assertFalse(bool(C.HoldInMail(h)))
+        self.assertFalse(bool(C.HoldMailName(name)))
+        g.NOW = et(2026, 12, 22, 16, 30)     # 收盘前不再新挂，也别取出来占背包
+        self.assertTrue(bool(C.HoldInMail(h)))
+        C.Enable(False)
+        self.assertFalse(bool(C.HoldInMail(h)))
+
     def test_anchor_with_saved_anchor_still_builds_recipe_index(self):
         # 重载后 Trade.recipeById 是临时表；老持仓带 h.anchor 时不能让 Slow/Behind 撞 nil。
         g = self.g

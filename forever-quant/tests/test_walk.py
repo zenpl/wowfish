@@ -537,5 +537,32 @@ class WalkTest(unittest.TestCase):
         self.assertNotEqual(W.state, "idle")                             # 有货要取：不等 20 分钟
 
 
+    def test_experiment_mail_can_wait_in_inbox_and_money_is_still_taken(self):
+        w = World()
+        g, W = w.g, w.W
+        g.HOLD = True
+        w.L.execute('HELD = { ["实验剑"] = true }')
+        g.ForeverQuantThin = w.L.eval('{ HoldInMail=function(h) return HOLD and h.keepInMail == true end, HoldMailName=function(n) return HOLD and HELD[n] == true end }')
+        g.ForeverQuantDB.holdings = w.L.eval("{ { name='实验剑', target=20000, keepInMail=true }, { name='正常甲', target=10000 } }")
+        self.assertEqual(W.Pending(), (1, 1))                              # 实验组的邮件不算“要去取”的普通库存
+        g.INBOX = w.L.eval('{ {money=500,item=true,name="实验剑"}, {money=0,item=true,name="正常甲"} }')
+        w.L.execute('function GetInboxItem(i, j) return INBOX[i].name end')
+        def take():
+            r = W.TakeOne()
+            return r[0] if isinstance(r, tuple) else r
+        self.assertTrue(bool(take()))                                      # 先取走正常货
+        self.assertEqual(len(list(g.INBOX.values())), 1)
+        self.assertTrue(bool(take()))                                      # 实验组邮件里的货款照取
+        self.assertEqual(g.INBOX[1].money, 0)
+        self.assertTrue(bool(g.INBOX[1].item))
+        self.assertFalse(bool(take()))                                     # 只剩实验组流拍货：留在邮箱
+        self.assertEqual(len(list(g.INBOX.values())), 1)
+        self.assertEqual(g.INBOX[1].name, "实验剑")
+        g.HOLD = False
+        self.assertEqual(W.Pending(), (2, 3))                              # 到出货窗口重新算待取
+        self.assertTrue(bool(take()))
+        self.assertEqual(len(list(g.INBOX.values())), 0)                   # 可以在要卖时取出来
+
+
 if __name__ == "__main__":
     unittest.main()
