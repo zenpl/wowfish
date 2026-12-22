@@ -63,6 +63,7 @@ class AgentPolicyTests(unittest.TestCase):
              "max_unit_price": 110000, "expires_at": 400, "reason": "实测赢家"},
             {"id": "bad", "strategy": "BLUE", "max_frac": 9},          # 比例超界，丢弃
             {"id": "wrong-strategy", "strategy": "GEAR", "max_frac": 0.6},
+            {"id": "no-band-cap", "strategy": "BLUE", "max_frac": 0.5},  # adjustment 必须有价格带上限
         ]})
         got = agentpolicy.load(p, now=100)
         self.assertEqual(len(got["price_rules"]), 1)

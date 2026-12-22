@@ -50,30 +50,34 @@
 
 每轮复盘报告必须有单独一节“常识与消息面（含来源/日期/证据等级/影响与实验）”。这一节不能是装饰性或泛泛而谈，至少要回答：有没有新消息？它改变了哪个品类的供需？我们准备据此试探什么、如何证伪、风险多大。若本轮未发现可执行信号，也要写明查了哪些来源、为什么没有动作。
 
-## 1.4 蓝紫装：智能写实时价格条件，不做静态 SKU 许可证
+## 1.4 规则样貌：基线 rule + 调整 adjustment + 白/黑名单；越贵越依赖非规则判断
 
-蓝武、蓝甲、紫武、紫甲的主要决策应是**每轮对当前价格套用价格函数**；不能用“历史批准过的 SKU 名单”代替价格判断。智能通过 `price_rules` 声明条件，脚本每次扫描用最新 `target_unit_price`（当前同款中位价/历史参照的较低者，随行情变化）和当前最低卖价重新计算，不保存上次批准价。
+整体不是“全通用公式”也不是“全是 SKU 预审”，而是三层叠加：
+
+1. **Rule（通用规则）**：脚本每次扫描持续运行的默认规则——实时同款/参照价、档位折扣、利润/净利、验证、同款仓位、流拍、蓝装预算等。它负责量大、同质、可统计的便宜货。
+2. **Adjustment（调整层）**：智能用 `price_rules` 按品类/档位/护甲/日销/同款数调整通用规则的参数或窄口；例如某档蓝甲在特定价格带内放宽/收紧折扣或净利率。调整必须是有界的价格带，**`max_unit_price` 必填**，只在便宜货/同质货上放大自动覆盖，不能变成包打高价货的万能规则。每轮用最新实时 target 重算：`price<=floor(实时target*max_frac)`、`profit=floor(target*(1-抽成))-price`、`profit/price>=min_net_roi`，可选 min_spd/max_spd、min/max_others、min_profit、armor/epic/careful/tier；全部 AND，过期失效，仍受蓝装各档预算/单件/总额。
+3. **White / black list（白/黑名单，非规则判断）**：`rules` 里的单件 `approve`（白）/`skip|watch`（黑或观察）及 `control`。用于规则抓不到的证据：具体物品的特殊用途、消息面/常识、历史实卖、独一份/同款太少、昂贵单件的机会与风险。它们也必须有价格上限（approve 必填 `max_unit_price`）、短有效期、实验理由、复盘；不能把一次高收益变成永久牌照。
+
+**成本越高，越不能只靠通用 rule/adjustment。** 便宜、流动性好、同质化的蓝紫件可以由通用规则或窄价格带 adjustment 自动处理；单件越贵、越稀缺、越依赖故事/个体判断，越应由逐件证据进白名单并人工式地设价格上限与时限，或进黑名单停止试错。不要用宽泛的蓝甲 adjustment 把 10 金、100 金级别的个体风险一起吞掉。反过来，也不能因为个别盈利就永久只靠 SKU 预审，便宜货仍要让 rule/adjustment 发挥规模。
+
+实现例子：当前把原 2 个蓝甲 approve 中较便宜的 `光辉盾牌`（实际约 2g 买入）交给一条**仅限便宜价格带**的蓝甲 B 档 adjustment（`max_unit_price` 暂设 5g，实时 target×75%、净收益率≥20%、日销≥15）；较贵的 `紫罗兰巫师护腿`（10.4g 买入、曾卖 28.39g，单件风险明显更大）保留为**单件白名单 approve**（上限 110g、短有效期、逐轮复核）。此前把它也放进通用 adjustment 属于过度纠偏。`approve` 不是消失，而是回到高价值/特殊个案的“非规则”层。
 
 ```json
 {
   "price_rules": [{
-    "id": "blue-armor-B-liquid",
-    "strategy": "BLUE",
-    "armor": true, "careful": false, "tier": "B",
-    "min_spd": 15,
-    "max_frac": 0.75,
-    "min_net_roi": 0.20,
-    "max_unit_price": 110000,
-    "expires_at": 1797904829,
-    "experiment_id": "FQ-20261222-BA1",
-    "hypothesis": "...", "review_at": 1797903029, "reason": "实测..."
+    "id": "blue-armor-B-cheap-liquid", "strategy": "BLUE",
+    "armor": true, "careful": false, "tier": "B", "min_spd": 15,
+    "max_frac": 0.75, "min_net_roi": 0.20, "max_unit_price": 50000,
+    "expires_at": 1797905129, "reason": "只覆盖便宜蓝甲的价格带调参"
+  }],
+  "rules": [{
+    "item_id": 286988, "suffix_id": 0, "name": "紫罗兰巫师的护腿",
+    "action": "approve", "max_unit_price": 110000,
+    "expires_at": 1797905129, "experiment_id": "FQ-20261222-BA2",
+    "hypothesis": "较贵单件仅按逐件实证小仓试", "reason": "24h实卖+16.57g、ROI159%；非通用 adjustment"
   }]
 }
 ```
-
-全部条件为 AND；`price<=floor(实时target*max_frac)`、`profit=floor(target*(1-抽成))-price`、`profit/price>=min_net_roi`；可选 `min_profit`；可选 `min_others/max_others`（当前其他同款挂单数）、`min_spd/max_spd`（日销）、`max_unit_price` 硬上限；可选 `armor/epic/careful/tier` 品类范围。整条规则和每条规则都有 `expires_at`，默认短周期，最多100条；仍需通过蓝装各档预算/单件/总额。价格高于实时线时即使上次批准过也不买；目标价随行情变了阈值随之变化。
-
-`approve` 仅保留给价格函数表达不了的极少数例外（如特殊物品），不再作为蓝紫常规策略。智能应在报告对比价格规则触发、成交与基线；没有触发先看是不是价格未到线，而不是续期 SKU 白名单。
 
 ## 2. 一次完整循环
 

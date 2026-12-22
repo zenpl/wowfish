@@ -97,8 +97,14 @@ def load(path=None, now=None):
             continue
         if not (0.05 <= frac <= 1.2) or (expires is not None and expires <= now):
             continue
+        try:
+            band_cap = int(q.get("max_unit_price") or 0)
+        except (TypeError, ValueError):
+            band_cap = 0
+        if not (1 <= band_cap <= 10 ** 12):
+            continue                         # adjustment 必须有便宜价格带上限，不能成为无上限万能规则
         out = {"strategy": "BLUE", "max_frac": round(frac, 5), "id": str(q.get("id") or "rule")[:60],
-               "reason": str(q.get("reason") or "")[:300]}
+               "max_unit_price": band_cap, "reason": str(q.get("reason") or "")[:300]}
         for key in ("armor", "epic", "careful"):
             if key in q and isinstance(q[key], bool):
                 out[key] = q[key]
@@ -106,8 +112,7 @@ def load(path=None, now=None):
             out["tier"] = q["tier"]
         for key, lo, hi, integer in (("min_spd", 0, 1e6, False), ("max_spd", 0, 1e6, False),
                                      ("min_others", 0, 1000, True), ("max_others", 0, 1000, True),
-                                     ("min_net_roi", 0, 10, False), ("min_profit", 0, 1e9, True),
-                                     ("max_unit_price", 1, 1e12, True)):
+                                     ("min_net_roi", 0, 10, False), ("min_profit", 0, 1e9, True)):
             if q.get(key) is not None:
                 try:
                     val = int(q[key]) if integer else float(q[key])
