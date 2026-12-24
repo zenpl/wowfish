@@ -336,6 +336,7 @@ def grab(x, y, w, h):
 # ---------------------------------------------------------------- 键盘
 # 这些是 Windows 虚拟键码。字母和数字的 VK 码和 ASCII 大写相同。
 _NAMED_KEYS = {
+    "ctrl": 0xA2, "shift": 0xA0, "alt": 0xA4,
     "equal": 0xBB, "=": 0xBB, "plus": 0xBB,
     "minus": 0xBD, "-": 0xBD,
     "grave": 0xC0, "`": 0xC0,

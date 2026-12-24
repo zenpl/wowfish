@@ -1,0 +1,725 @@
+-- ForeverQuant 智能跟随：给萨满跟战士用的独立小面板。
+-- 仅做“插件被允许做的自动化”：/follow 恢复、任务/对话选单、拾取、以及给安全施法按钮发按键请求。
+-- 治疗不让插件直接 CastSpell*：插件亮请求色块，电脑端 agent.py 看到后按一次 F13，
+-- 由 SecureActionButtonTemplate 对选中战士施放治疗法术。这样保留游戏要求的硬件事件，不替代游戏保护。
+
+local ADDON, F = ...
+F = F or {}
+_G.ForeverQuantFollow = F
+
+local HEAL_BINDING = "F13"
+local HEAL_BINDING_ALT = "F14"
+local HEAL_SIGNAL = { 1.0, 0.82, 0.0, 1.0 }
+local DEFAULTS = {
+    enabled = false,
+    autoFollow = true, autoAccept = true, autoTurnIn = true, autoReward = true,
+    autoLoot = true, autoHeal = true,
+    leader = "", healPct = 65, healSpell = "治疗波",
+}
+
+local db
+local state = { status = "待启用", leaderUnit = nil, leaderName = "", leaderMode = "", pending = nil }
+
+local function initDB()
+    if type(ForeverQuantFollowDB) ~= "table" then ForeverQuantFollowDB = {} end
+    db = ForeverQuantFollowDB
+    for k, v in pairs(DEFAULTS) do if db[k] == nil then db[k] = v end end
+    if type(db.leader) ~= "string" then db.leader = "" end
+    if type(db.healPct) ~= "number" then db.healPct = 65 end
+    db.healPct = math.max(5, math.min(95, math.floor(db.healPct)))
+    if type(db.healSpell) ~= "string" or db.healSpell == "" then db.healSpell = "治疗波" end
+    if type(db.log) ~= "table" then db.log = {} end
+    return db
+end
+local function now() return GetTime and GetTime() or 0 end
+local function combat() return InCombatLockdown and InCombatLockdown() and true or false end
+local function shiftDown()
+    if not IsShiftKeyDown then return false end
+    local ok, v = pcall(IsShiftKeyDown)
+    return ok and v and true or false
+end
+local function shortName(name)
+    name = tostring(name or "")
+    return (name:match("^([^%-]+)") or name)
+end
+local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function logLine(msg, chat)
+    local row = (date and date("%H:%M:%S") or "") .. " " .. tostring(msg)
+    table.insert(db.log, row)
+    if #db.log > 240 then table.remove(db.log, 1) end
+    state.lastEvent = row
+    if chat then print("|cff55ccffFQ跟随|r " .. tostring(msg)) end
+end
+F.Log = logLine
+
+local function setStatus(msg)
+    state.status = tostring(msg or "")
+    if state.statusText then state.statusText:SetText(state.status) end
+end
+F.SetStatus = setStatus
+
+local function offCall(fn, ...)
+    if type(fn) ~= "function" then return false, "接口不存在" end
+    local r = { pcall(fn, ...) }
+    if r[1] then return true, r[2], r[3], r[4] end
+    return false, tostring(r[2])
+end
+
+-- ---------------------------------------------------------------------------
+-- 面板
+-- ---------------------------------------------------------------------------
+local W, H = 610, 475
+local CHECK_KEYS = {
+    { "autoFollow", "自动恢复跟随" }, { "autoAccept", "自动接任务" },
+    { "autoTurnIn", "自动交任务" }, { "autoReward", "任务奖励自动选第一个" },
+    { "autoHeal", "自动治疗战士" }, { "autoLoot", "自动拾取" },
+}
+local function makeButton(parent, text, x, y, w, h, font, onClick)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetPoint("TOPLEFT", x, y); b:SetSize(w, h)
+    if b.SetNormalFontObject then b:SetNormalFontObject(font or "GameFontNormalSmall") end
+    b:SetText(text); b:SetScript("OnClick", onClick)
+    return b
+end
+
+local function buildUI()
+    local frame = CreateFrame("Frame", "ForeverQuantFollowFrame", UIParent, "BackdropTemplate")
+    frame:SetSize(W, H); frame:SetPoint("CENTER", 0, 20)
+    frame:SetBackdrop({ bgFile = "Interface\\ChatFrame\\ChatFrameBackground",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 14,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+    frame:SetBackdropColor(0.02, 0.025, 0.03, 0.96)
+    frame:SetFrameStrata("HIGH"); frame:SetMovable(true); frame:EnableMouse(true); frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving); frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    frame:SetClampedToScreen(true); frame:Hide()
+    tinsert(UISpecialFrames, "ForeverQuantFollowFrame")
+    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -13); title:SetText("ForeverQuant 智能跟随")
+    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton"); close:SetPoint("TOPRIGHT", -1, -1)
+    local sub = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    sub:SetPoint("TOPLEFT", 18, -40); sub:SetWidth(W - 36); sub:SetJustifyH("LEFT")
+    sub:SetText("跟战士：自动恢复跟随 / 面前任务交接 / 自动拾取 / 请求电脑端助手按安全键治疗。默认关闭，Shift 临时跳过。")
+
+    local enable = makeButton(frame, "", 18, -66, W - 36, 34, "GameFontNormal", function()
+        db.enabled = not db.enabled; setStatus(db.enabled and "已启用" or "已停用"); logLine(db.enabled and "总开关开" or "总开关关", true); F.RefreshUI()
+    end)
+    state.enableButton = enable
+
+    local colX = { 22, 306 }
+    for i, it in ipairs(CHECK_KEYS) do
+        local key, label = it[1], it[2]
+        local x = colX[(i - 1) % 2 + 1]
+        local y = -118 - math.floor((i - 1) / 2) * 34
+        local b = CreateFrame("Button", nil, frame); b:SetPoint("TOPLEFT", x, y); b:SetSize(260, 26)
+        local box = b:CreateTexture(nil, "ARTWORK"); box:SetSize(18, 18); box:SetPoint("LEFT", 0, 0)
+        b.box = box
+        local tx = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); tx:SetPoint("LEFT", 26, 0); tx:SetText(label)
+        b:SetScript("OnClick", function()
+            db[key] = not db[key]
+            if key == "autoLoot" and not db[key] and state.autoLootOrig ~= nil then
+                pcall(SetCVar, "autoLootDefault", state.autoLootOrig); state.autoLootOrig = nil
+            end
+            logLine((db[key] and "开 " or "关 ") .. label, true); F.RefreshUI()
+        end)
+        b.label = tx; state["check_" .. key] = b
+    end
+
+    local lf = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    lf:SetPoint("TOPLEFT", 22, -232); lf:SetText("跟随对象（战士名，留空=队伍里自动找最近战士）")
+    local eb = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
+    eb:SetSize(330, 26); eb:SetPoint("TOPLEFT", 23, -258); eb:SetAutoFocus(false); eb:SetMaxLetters(80)
+    eb:SetText(db.leader)
+    local function saveLeader()
+        local v = trim(eb:GetText()); db.leader = v; eb:SetText(v); eb:ClearFocus()
+        state.lastLeaderScan = 0
+        logLine(v == "" and "跟随对象改为自动找战士" or ("指定跟随对象：" .. v), true); F.RefreshUI()
+    end
+    eb:SetScript("OnEnterPressed", saveLeader); eb:SetScript("OnEscapePressed", function() eb:ClearFocus(); eb:SetText(db.leader) end)
+    state.leaderEdit = eb
+    local clear = makeButton(frame, "自动找", 365, -259, 76, 24, "GameFontNormalSmall", function() eb:SetText(""); saveLeader() end)
+    local tip = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    tip:SetPoint("TOPLEFT", 448, -262); tip:SetText("名字留空即可")
+
+    local healLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    healLabel:SetPoint("TOPLEFT", 22, -300)
+    local healBtn = makeButton(frame, "", 330, -289, 180, 24, "GameFontNormalSmall", function()
+        local seq = { 50, 60, 65, 70, 75, 80 }
+        local nxt = seq[1]
+        for _, v in ipairs(seq) do if v > db.healPct then nxt = v; break end end
+        db.healPct = nxt; logLine("治疗线改为 " .. tostring(nxt) .. "%", true); F.RefreshUI()
+    end)
+    state.healBtn = healBtn; state.healLabel = healLabel
+    local spellInfo = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    spellInfo:SetPoint("TOPLEFT", 22, -326); spellInfo:SetWidth(W - 44); spellInfo:SetJustifyH("LEFT")
+    spellInfo:SetText("治疗法术：" .. db.healSpell .. "（/fqfollow spell 次级治疗波 可换）。需电脑端助手在线。")
+    state.spellInfo = spellInfo
+
+    local statusTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    statusTitle:SetPoint("TOPLEFT", 22, -354); statusTitle:SetText("当前状态")
+    local status = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    status:SetPoint("TOPLEFT", 22, -375); status:SetWidth(W - 44); status:SetHeight(48); status:SetJustifyH("LEFT"); status:SetJustifyV("TOP")
+    status:SetText(state.status)
+    state.statusText = status
+
+    local diag = makeButton(frame, "写诊断（重载后可读）", 22, -431, 186, 24, "GameFontNormalSmall", function() F.WriteDiag() end)
+    local foot = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    foot:SetPoint("TOPLEFT", 222, -438); foot:SetWidth(W - 240); foot:SetJustifyH("LEFT")
+    foot:SetText("命令：/fqfollow on|off · status · diag · heal 65 · loot on|off")
+    F.frame = frame
+end
+
+function F.RefreshUI()
+    if not F.frame then return end
+    local e = state.enableButton
+    if e then
+        e:SetText(db.enabled and "● 智能跟随：已启用（点这里停用）" or "○ 智能跟随：已停用（点这里启用）")
+    end
+    for _, it in ipairs(CHECK_KEYS) do
+        local key, label = it[1], it[2]
+        local b = state["check_" .. key]
+        if b then
+            local on = db[key] and true or false
+            b.box:SetTexture(on and "Interface\\Buttons\\UI-CheckBox-Check" or nil)
+            b.box:SetShown(on)
+            b.label:SetTextColor(on and 0.45 or 0.55, on and 0.95 or 0.55, on and 0.55 or 0.55)
+        end
+    end
+    if state.healLabel then state.healLabel:SetText("自动治疗阈值（点右按钮切换）：低于 " .. tostring(db.healPct) .. "%") end
+    if state.healBtn then state.healBtn:SetText(tostring(db.healPct) .. "%  →  下一档") end
+    if state.spellInfo then state.spellInfo:SetText("治疗法术：" .. db.healSpell .. "（/fqfollow spell 次级治疗波 可换）。需电脑端助手在线；F13 是安全治疗键。") end
+    if state.statusText then state.statusText:SetText(state.status) end
+end
+
+-- ---------------------------------------------------------------------------
+-- 目标战士与跟随
+-- ---------------------------------------------------------------------------
+local function candidateUnits()
+    local out, seen = {}, {}
+    local function add(u)
+        if not UnitExists or not UnitExists(u) then return end
+        if UnitIsUnit and UnitIsUnit(u, "player") then return end
+        if UnitIsConnected and not UnitIsConnected(u) then return end
+        local guid = UnitGUID and UnitGUID(u) or u
+        if seen[guid] then return end
+        seen[guid] = true; out[#out + 1] = u
+    end
+    if IsInRaid and IsInRaid() then
+        for i = 1, 40 do add("raid" .. i) end
+    else
+        for i = 1, 4 do add("party" .. i) end
+    end
+    if UnitExists and UnitExists("target") and UnitIsFriend and UnitIsFriend("player", "target") then add("target") end
+    return out
+end
+
+local function unitDistance(u)
+    if not UnitDistanceSquared then return nil end
+    local ok, d = pcall(UnitDistanceSquared, u)
+    if ok and type(d) == "number" then return d end
+    return nil
+end
+
+local function findLeader()
+    local units = candidateUnits()
+    local want = shortName(db.leader)
+    if want ~= "" then
+        for _, u in ipairs(units) do
+            local nm = UnitName and UnitName(u) or ""
+            if shortName(nm) == want then return u, nm, "指定" end
+        end
+        return nil, nil, "指定的 " .. db.leader .. " 不在队伍/目标里"
+    end
+    local best, bn, bd
+    for _, u in ipairs(units) do
+        local _, class = UnitClass and UnitClass(u)
+        if class == "WARRIOR" then
+            local d = unitDistance(u)
+            if UnitIsDeadOrGhost and UnitIsDeadOrGhost(u) then d = (d or 0) + 1e9 end
+            if best == nil or (d and (not bd or d < bd)) then best, bn, bd = u, UnitName(u), d end
+        end
+    end
+    if best then return best, bn, "自动找最近战士" end
+    return nil, nil, "队伍里未找到战士"
+end
+
+local function updateLeader()
+    local u, nm, why = findLeader()
+    state.leaderUnit, state.leaderName, state.leaderMode = u, nm or "", why or ""
+    state.lastLeaderScan = now()
+    return u
+end
+F.UpdateLeader = function() state.lastLeaderScan = 0; return updateLeader() end
+
+local function followTick()
+    if not db.enabled or not db.autoFollow or combat() then return end
+    local u = state.leaderUnit
+    if not u or not UnitExists(u) or (UnitIsDeadOrGhost and UnitIsDeadOrGhost(u)) then return end
+    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return end
+    if LootFrame and LootFrame.IsShown and LootFrame:IsShown() then return end
+    if QuestFrame and QuestFrame.IsShown and QuestFrame:IsShown() then return end
+    if GossipFrame and GossipFrame.IsShown and GossipFrame:IsShown() then return end
+    if UnitCastingInfo and UnitCastingInfo("player") then return end
+    if UnitChannelInfo and UnitChannelInfo("player") then return end
+    local speed = 0
+    if GetUnitSpeed then local ok, v = pcall(GetUnitSpeed, "player"); if ok and type(v) == "number" then speed = v end end
+    if speed > 0 then return end                        -- 正跟着/你正手动走，不去抢方向
+    local d2 = unitDistance(u)
+    local far
+    if d2 then far = d2 > 10 * 10
+    elseif CheckInteractDistance then
+        local ok, v = pcall(CheckInteractDistance, u, 2)
+        far = ok and not v or false
+    else far = true end
+    if not far then return end
+    local t = now()
+    if t - (state.lastFollowTry or 0) < 3.0 then return end
+    state.lastFollowTry = t
+    local ok = false; local how
+    if FollowUnit then
+        local s, err = pcall(FollowUnit, u)
+        if s then ok, how = true, "FollowUnit" else state.lastFollowErr = tostring(err) end
+    end
+    if not ok and RunMacroText and UnitName then
+        local nm = UnitName(u)
+        if nm and nm ~= "" then
+            local s, err = pcall(RunMacroText, "/follow " .. nm)
+            if s then ok, how = true, "RunMacroText" else state.lastFollowErr = tostring(err) end
+        end
+    end
+    state.followMethod = ok and how or "失败"
+    if ok then setStatus("恢复跟随 → " .. nm .. "（" .. how .. "）") else setStatus("恢复跟随失败：" .. tostring(state.lastFollowErr or "接口不可用")) end
+end
+
+-- ---------------------------------------------------------------------------
+-- 任务交接：只在“面前已经打开对话”时点任务项，不做自动寻路/自动交互NPC
+-- ---------------------------------------------------------------------------
+local function pending(name, fn, delay)
+    if combat() then setStatus("战斗中，等脱战再自动交接"); return end
+    state.pending = { name = name, fn = fn, at = now() + (delay or 0.22) }
+    setStatus("准备自动" .. name .. "…")
+end
+
+local function availableGossip()
+    local cg = rawget(_G, "C_GossipInfo")
+    if cg and cg.GetAvailableQuests then
+        local ok, list = pcall(cg.GetAvailableQuests)
+        if ok and type(list) == "table" then
+            for _, q in ipairs(list) do
+                local qid = q.questID or q.id
+                if qid and cg.SelectAvailableQuest then return qid, (q.title or q.name or ("任务" .. tostring(qid))) end
+            end
+        end
+    end
+    return nil
+end
+
+local function completeGossip()
+    local cg = rawget(_G, "C_GossipInfo")
+    if cg and cg.GetActiveQuests then
+        local ok, list = pcall(cg.GetActiveQuests)
+        if ok and type(list) == "table" then
+            for _, q in ipairs(list) do
+                local qid = q.questID or q.id
+                if qid and q.isComplete and cg.SelectActiveQuest then return qid, (q.title or q.name or ("任务" .. tostring(qid))) end
+            end
+        end
+    end
+    return nil
+end
+
+local function handleGossip()
+    if not db.enabled or shiftDown() then return end
+    if db.autoTurnIn then
+        local qid, title = completeGossip()
+        if qid then
+            pending("交任务", function()
+                local ok, err = pcall(function() C_GossipInfo.SelectActiveQuest(qid) end)
+                setStatus(ok and ("交任务 → " .. title) or ("选交任务失败：" .. tostring(err)))
+            end)
+            return
+        end
+    end
+    if db.autoAccept then
+        local qid, title = availableGossip()
+        if qid then
+            pending("接任务", function()
+                local ok, err = pcall(function() C_GossipInfo.SelectAvailableQuest(qid) end)
+                setStatus(ok and ("查看任务 → " .. title) or ("选可接任务失败：" .. tostring(err)))
+            end)
+            return
+        end
+    end
+end
+
+local function handleQuestGreeting()
+    if not db.enabled or shiftDown() or combat() then return end
+    if db.autoTurnIn and GetNumActiveQuests and SelectActiveQuest then
+        local ok, n = pcall(GetNumActiveQuests); n = ok and tonumber(n) or 0
+        if n > 0 then
+            pending("交任务", function()
+                local s, err = pcall(SelectActiveQuest, 1)
+                setStatus(s and "在任务列表里选择交任务" or ("选交任务失败：" .. tostring(err)))
+            end)
+            return
+        end
+    end
+    if db.autoAccept and GetNumAvailableQuests and SelectAvailableQuest then
+        local ok, n = pcall(GetNumAvailableQuests); n = ok and tonumber(n) or 0
+        if n > 0 then
+            local title = ""
+            if GetAvailableTitle then local ok2, t = pcall(GetAvailableTitle, 1); if ok2 then title = tostring(t or "") end end
+            pending("接任务", function()
+                local s, err = pcall(SelectAvailableQuest, 1)
+                setStatus(s and ("选择可接任务 → " .. title) or ("选可接任务失败：" .. tostring(err)))
+            end)
+        end
+    end
+end
+
+local function onQuestEvent(event)
+    if not db.enabled or shiftDown() then return end
+    if event == "GOSSIP_SHOW" then handleGossip()
+    elseif event == "QUEST_GREETING" then handleQuestGreeting()
+    elseif event == "QUEST_DETAIL" and db.autoAccept then
+        local title = ""
+        if GetTitleText then local ok, t = pcall(GetTitleText); if ok then title = tostring(t or "") end end
+        pending("接受任务", function()
+            local ok, err = pcall(AcceptQuest)
+            setStatus(ok and ("接受任务 → " .. title) or ("接受任务失败：" .. tostring(err)))
+        end)
+    elseif event == "QUEST_PROGRESS" and db.autoTurnIn then
+        local done = false
+        if IsQuestCompletable then local ok, v = pcall(IsQuestCompletable); done = ok and v end
+        if done then
+            pending("完成任务", function()
+                local ok, err = pcall(CompleteQuest)
+                setStatus(ok and "完成并交任务" or ("完成交任务失败：" .. tostring(err)))
+            end)
+        end
+    elseif event == "QUEST_COMPLETE" and db.autoTurnIn then
+        if combat() then setStatus("战斗中有奖励框，脱战后处理"); return end
+        if not db.autoReward then setStatus("任务完成：等你手动选奖励"); return end
+        pending("领奖励", function()
+            local ok, err = pcall(GetQuestReward, 1)
+            setStatus(ok and "领取任务奖励（第1项）" or ("领奖励失败：" .. tostring(err)))
+        end, 0.35)
+    elseif event == "QUEST_ACCEPTED" then
+        logLine("任务已接受")
+    elseif event == "QUEST_TURNED_IN" then
+        logLine("任务已交付")
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- 自动拾取
+-- ---------------------------------------------------------------------------
+local function sweepLoot()
+    if not db.enabled or not db.autoLoot or not GetNumLootItems or not LootSlot then return end
+    local ok, n = pcall(GetNumLootItems); n = ok and tonumber(n) or 0
+    for i = n, 1, -1 do pcall(LootSlot, i) end
+end
+
+local function syncAutoLoot(want)
+    pcall(function()
+        if want then
+            if state.autoLootOrig == nil then state.autoLootOrig = GetCVar("autoLootDefault") or "0" end
+            if GetCVar("autoLootDefault") ~= "1" then SetCVar("autoLootDefault", "1") end
+        elseif state.autoLootOrig ~= nil then
+            SetCVar("autoLootDefault", state.autoLootOrig); state.autoLootOrig = nil
+        end
+    end)
+end
+
+-- ---------------------------------------------------------------------------
+-- 自动治疗：插件挑目标/判断血线，安全按钮只由外部 F13 触发施法
+-- ---------------------------------------------------------------------------
+local healButton, healIcon, healLabel
+local healSignal, healTex
+local function makeHealSignal()
+    healSignal = CreateFrame("Frame", "ForeverQuantFollowHealSignal", UIParent)
+    healSignal:SetSize(14, 14); healSignal:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, -84)
+    healSignal:SetFrameStrata("TOOLTIP")
+    healTex = healSignal:CreateTexture(nil, "OVERLAY"); healTex:SetAllPoints()
+    healTex:SetColorTexture(unpack(HEAL_SIGNAL))
+    healSignal:Hide()
+end
+local function showHealSignal(on)
+    if on then if healSignal then healSignal:Show() end else if healSignal then healSignal:Hide() end end
+end
+
+local function makeHealButton()
+    healButton = CreateFrame("Button", "ForeverQuantFollowHealButton", UIParent, "SecureActionButtonTemplate")
+    healButton:SetSize(34, 34); healButton:SetPoint("CENTER", UIParent, "CENTER", 0, -230)
+    healButton:SetFrameStrata("MEDIUM"); healButton:RegisterForClicks("AnyDown")
+    healButton:SetAttribute("type", "spell"); healButton:SetAttribute("spell", db.healSpell)
+    healIcon = healButton:CreateTexture(nil, "ARTWORK"); healIcon:SetAllPoints(); healIcon:SetTexture("Interface\\Icons\\Spell_Nature_HealingWaveLesser")
+    healLabel = healButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); healLabel:SetPoint("BOTTOM", 0, -15); healLabel:SetText("治疗")
+    healButton:SetAlpha(0.92)
+    if healButton.SetScript then
+        healButton:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("智能跟随 · 安全治疗按钮", 1, 1, 1)
+            GameTooltip:AddLine("F13（电脑端助手看到治疗请求会按）", 0.9, 0.9, 0.9); GameTooltip:Show()
+        end)
+        healButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    local function tryBind(key)
+        local before = select(2, pcall(GetBindingAction, key))
+        if before and tostring(before) ~= "" and not tostring(before):find("ForeverQuantFollowHealButton", 1, true) then
+            return false, { key = key, before = tostring(before), after = tostring(before), ret = "conflict", pcallOK = false }
+        end
+        local s, r = pcall(SetBindingClick, key, "ForeverQuantFollowHealButton", "LeftButton")
+        local ok2, act = pcall(GetBindingAction, key)
+        local after = ok2 and tostring(act or "") or ""
+        local good = s and after:find("ForeverQuantFollowHealButton", 1, true) ~= nil
+        if good and GetCurrentBindingSet and SaveBindings then pcall(SaveBindings, GetCurrentBindingSet()) end
+        return good, { key = key, before = tostring(before or ""), after = after, ret = tostring(r), pcallOK = s }
+    end
+    F.TryBindHeal = tryBind
+    local okBind, info = tryBind(HEAL_BINDING)
+    local infoAlt = nil
+    if not okBind then local ok2, i2 = tryBind(HEAL_BINDING_ALT); okBind, infoAlt = ok2, i2 end
+    state.bound = okBind and true or false
+    state.boundKey = okBind and (infoAlt and infoAlt.key or info.key) or nil
+    state.bindInfo = info; state.bindInfoAlt = infoAlt
+    state.bindErr = okBind and "OK" or ("bind failed: " .. tostring(info.after))
+end
+
+local function updateHealButton()
+    if not healButton then return end
+    local want = db.enabled and db.autoHeal and state.leaderUnit and UnitExists(state.leaderUnit)
+    if not combat() then
+        if state.secAttrUnit ~= state.leaderUnit or state.secAttrSpell ~= db.healSpell then
+            healButton:SetAttribute("type", "spell"); healButton:SetAttribute("spell", db.healSpell)
+            healButton:SetAttribute("unit", state.leaderUnit or "")
+            state.secAttrUnit, state.secAttrSpell = state.leaderUnit, db.healSpell
+        end
+        if state.healButtonShown ~= (want and true or false) then
+            healButton:SetShown(want and true or false); state.healButtonShown = want and true or false
+        end
+    end
+end
+
+local function healTick()
+    if not db.enabled or not db.autoHeal then showHealSignal(false); return end
+    if not state.bound then setStatus("治疗键绑定失败：" .. tostring(state.bindErr or "未知")); return end
+    local t = now()
+    if state.healSignalUntil and t >= state.healSignalUntil then
+        showHealSignal(false); state.healSignalOn = false
+    end
+    local u = state.leaderUnit
+    if not u or not UnitExists(u) or state.secAttrUnit ~= u or state.secAttrSpell ~= db.healSpell then return end
+    if UnitIsDeadOrGhost and UnitIsDeadOrGhost(u) then return end
+    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return end
+    if UnitCastingInfo and UnitCastingInfo("player") then return end
+    if UnitChannelInfo and UnitChannelInfo("player") then return end
+    if t < (state.nextHealAt or 0) then return end
+    local hp, max = UnitHealth and UnitHealth(u) or 0, UnitHealthMax and UnitHealthMax(u) or 1
+    if not hp or not max or max <= 0 then return end
+    local pct = hp / max * 100
+    if pct > db.healPct then return end
+    local inRange = true
+    local rangeFn = IsSpellInRange and IsSpellInRange or (C_Spell and C_Spell.IsSpellInRange)
+    if rangeFn then
+        local ok, r = pcall(rangeFn, db.healSpell, u)
+        if ok and r == 0 then inRange = false end
+    end
+    if not inRange then setStatus(string.format("%s 血量 %.0f%%，但治疗法术不在射程/不可用", tostring(state.leaderName), pct)); return end
+    state.nextHealAt = t + 1.8
+    state.healSignalUntil = t + 0.55
+    state.healSignalOn = true
+    state.lastHealPct = pct
+    state.healTryAt = t
+    state.healTryCount = (state.healTryCount or 0) + 1
+    showHealSignal(true)
+    logLine(string.format("治疗请求 → %s %.0f%%（%s）", tostring(state.leaderName), pct, db.healSpell), false)
+    setStatus(string.format("治疗请求 → %s %.0f%%（%s）；等电脑端按 %s", tostring(state.leaderName), pct, db.healSpell, state.boundKey or HEAL_BINDING))
+end
+
+-- ---------------------------------------------------------------------------
+-- 事件
+-- ---------------------------------------------------------------------------
+local events = CreateFrame("Frame", "ForeverQuantFollowEvents", UIParent)
+local function onEvent(_, event, ...)
+    if event == "LOOT_OPENED" and db.enabled and db.autoLoot then
+        if C_Timer and C_Timer.After then C_Timer.After(0.22, sweepLoot) else sweepLoot() end
+    elseif event == "LOOT_BIND_CONFIRM" and db.enabled and db.autoLoot then
+        local a1 = ...
+        if ConfirmLootSlot and a1 then pcall(ConfirmLootSlot, a1) end
+    elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+        local a1, a2 = ...
+        if a1 == "player" and type(a2) == "string" and a2:find(db.healSpell, 1, true) then
+            state.lastHealOk = now(); state.lastHealOkSpell = a2
+            setStatus("已施放 " .. a2 .. " → " .. tostring(state.leaderName))
+            logLine("治疗成功施放：" .. a2, false)
+        end
+    elseif event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
+        local a1, a2 = ...
+        if a1 == "player" and type(a2) == "string" and a2:find(db.healSpell, 1, true) then
+            state.lastHealFail = now(); state.lastHealFailSpell = a2
+            setStatus("治疗未成功：" .. a2 .. "（可能距离/视野/缺血/法力）")
+        end
+    elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "PLAYER_TARGET_CHANGED" or event == "UNIT_CONNECTION" or event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
+        state.lastLeaderScan = 0
+    else
+        onQuestEvent(event)
+    end
+end
+for _, ev in ipairs({ "GOSSIP_SHOW", "QUEST_GREETING", "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_ACCEPTED", "QUEST_TURNED_IN",
+    "LOOT_OPENED", "LOOT_BIND_CONFIRM", "UNIT_SPELLCAST_SUCCEEDED", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED",
+    "GROUP_ROSTER_UPDATE", "PARTY_MEMBERS_CHANGED", "PLAYER_TARGET_CHANGED", "UNIT_CONNECTION", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED" }) do
+    pcall(events.RegisterEvent, events, ev)
+end
+events:SetScript("OnEvent", function(...) pcall(onEvent, ...) end)
+
+local function processPending()
+    local p = state.pending
+    if not p or now() < p.at then return end
+    state.pending = nil
+    local ok, err = pcall(p.fn)
+    if not ok then setStatus(p.name .. "出错：" .. tostring(err)); logLine("自动" .. p.name .. "出错：" .. tostring(err)) end
+end
+
+local function updateLoop()
+    local t = now()
+    if not combat() then
+        local key = state.boundKey or HEAL_BINDING
+        local okA, act = pcall(GetBindingAction, key)
+        local action = okA and tostring(act or "") or ""
+        state.bindingAction = action
+        if not action:find("ForeverQuantFollowHealButton", 1, true) and t >= (state.bindRetryAt or 0) then
+            state.bindRetryAt = t + 1.0
+            local okB, info = F.TryBindHeal(HEAL_BINDING)
+            local altInfo = nil
+            if not okB then local okC, i2 = F.TryBindHeal(HEAL_BINDING_ALT); okB, altInfo = okC, i2 end
+            state.bound = okB and true or false
+            state.boundKey = okB and ((altInfo and altInfo.key) or info.key) or nil
+            state.bindInfo, state.bindInfoAlt = info, altInfo
+            state.bindErr = okB and "OK" or "bind failed"
+            if okB then state.bindingAction = "CLICK ForeverQuantFollowHealButton:LeftButton" end
+        end
+    end
+    if t - (state.lastLeaderScan or 0) > 0.5 then updateLeader() end
+    syncAutoLoot(db.enabled and db.autoLoot and true or false)
+    if not db.enabled then showHealSignal(false); state.healSignalOn = false; updateHealButton(); return end
+    processPending()
+    followTick()
+    updateHealButton()
+    healTick()
+end
+
+-- ---------------------------------------------------------------------------
+-- 诊断 & 命令
+-- ---------------------------------------------------------------------------
+function F.WriteDiag(quiet)
+    local d = { at = time(), player = UnitName and UnitName("player") or "" }
+    if UnitClass then local okc, _, cls = pcall(UnitClass, "player"); if okc then d.class = cls end end
+    local ok, a,b,c,dv = pcall(GetBuildInfo); if ok then d.build = { a,b,c,dv } end
+    local names = { "FollowUnit", "RunMacroText", "AcceptQuest", "CompleteQuest", "GetQuestReward", "GetNumQuestChoices", "IsQuestCompletable",
+        "GetTitleText", "SelectGossipOption", "SelectGossipAvailableQuest", "SelectGossipActiveQuest", "GetNumActiveQuests", "GetNumAvailableQuests",
+        "GetNumLootItems", "LootSlot", "ConfirmLootSlot", "SetBindingClick", "GetBindingAction", "UnitDistanceSquared", "CheckInteractDistance",
+        "UnitIsConnected", "UnitDistanceSquared", "IsSpellInRange", "UnitCastingInfo", "UnitChannelInfo", "UnitHealth", "UnitHealthMax", "GetUnitSpeed",
+        "InCombatLockdown", "IsShiftKeyDown", "GetCVar", "SetCVar", "CastSpellByName", "CastSpellByID" }
+    d.api = {}
+    for _, n in ipairs(names) do d.api[n] = type(_G[n]) end
+    d.gossip = {}
+    local cg = rawget(_G, "C_GossipInfo")
+    if type(cg) == "table" then for _, n in ipairs({ "GetActiveQuests", "GetAvailableQuests", "SelectActiveQuest", "SelectAvailableQuest", "GetOptions", "SelectOption" }) do d.gossip[n] = type(cg[n]) end end
+    d.frames = { GossipFrame = GossipFrame ~= nil, QuestFrame = QuestFrame ~= nil, LootFrame = LootFrame ~= nil }
+    d.cvarAutoLoot = GetCVar and GetCVar("autoLootDefault") or nil
+    local ok2, act = pcall(GetBindingAction, HEAL_BINDING); d.binding = { key = HEAL_BINDING, action = ok2 and act or nil }
+    local ok3, act3 = pcall(GetBindingAction, HEAL_BINDING_ALT); d.bindingAlt = { key = HEAL_BINDING_ALT, action = ok3 and act3 or nil }
+    d.bindInfo = state.bindInfo; d.bindInfoAlt = state.bindInfoAlt
+    d.bound = state.bound; d.boundKey = state.boundKey; d.bindErr = state.bindErr
+    d.leaderUnit = state.leaderUnit; d.leaderName = state.leaderName; d.leaderMode = state.leaderMode
+    d.status = state.status; d.lastEvent = state.lastEvent
+    d.healSpell = db.healSpell; d.healPct = db.healPct; d.settings = {}
+    for k, v in pairs(DEFAULTS) do d.settings[k] = db[k] end
+    d.log = {}
+    for i = math.max(1, #db.log - 39), #db.log do d.log[#d.log + 1] = db.log[i] end
+    db.diag = d
+    if not quiet then print("|cff55ccffFQ跟随|r 诊断已写入 ForeverQuantFollowDB.diag，重载存档后可在电脑端读取。") end
+end
+
+local function boolOnOff(s)
+    s = string.lower(trim(s))
+    if s == "on" or s == "1" or s == "true" or s == "开" then return true end
+    if s == "off" or s == "0" or s == "false" or s == "关" then return false end
+end
+
+local function slash(msg)
+    local cmd, rest = tostring(msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
+    cmd = string.lower(cmd or ""); rest = trim(rest or "")
+    local v = boolOnOff(rest)
+    if cmd == "" or cmd == "show" then F.Toggle()
+    elseif cmd == "on" or cmd == "enable" then db.enabled = true; syncAutoLoot(db.autoLoot); logLine("命令：总开关开", true); setStatus("已启用"); F.RefreshUI()
+    elseif cmd == "off" or cmd == "disable" then db.enabled = false; state.pending = nil; showHealSignal(false); syncAutoLoot(false); logLine("命令：总开关关", true); setStatus("已停用"); F.RefreshUI()
+    elseif cmd == "follow" then if v == nil then db.autoFollow = not db.autoFollow else db.autoFollow = v end; logLine("自动恢复跟随：" .. (db.autoFollow and "开" or "关"), true); F.RefreshUI()
+    elseif cmd == "quest" or cmd == "quests" then if v == nil then db.autoAccept = not db.autoAccept; db.autoTurnIn = db.autoAccept else db.autoAccept = v; db.autoTurnIn = v end; logLine("自动任务交接：" .. ((db.autoAccept or db.autoTurnIn) and "开" or "关"), true); F.RefreshUI()
+    elseif cmd == "accept" then if v == nil then db.autoAccept = not db.autoAccept else db.autoAccept = v end; F.RefreshUI()
+    elseif cmd == "turnin" then if v == nil then db.autoTurnIn = not db.autoTurnIn else db.autoTurnIn = v end; F.RefreshUI()
+    elseif cmd == "reward" then if v == nil then db.autoReward = not db.autoReward else db.autoReward = v end; logLine("自动选奖励：" .. (db.autoReward and "开" or "关"), true); F.RefreshUI()
+    elseif cmd == "loot" then if v == nil then db.autoLoot = not db.autoLoot else db.autoLoot = v end; logLine("自动拾取：" .. (db.autoLoot and "开" or "关"), true); F.RefreshUI()
+    elseif cmd == "heal" then
+        if rest == "on" or rest == "off" then if v == nil then db.autoHeal = not db.autoHeal else db.autoHeal = v end; logLine("自动治疗：" .. (db.autoHeal and "开" or "关"), true)
+        else local n = tonumber(rest); if n then db.healPct = math.max(5, math.min(95, math.floor(n))); logLine("治疗阈值：" .. db.healPct .. "%", true) else print("用法：/fqfollow heal 65 | heal on|off") end end
+        F.RefreshUI()
+    elseif cmd == "spell" then if rest ~= "" then db.healSpell = rest; state.secAttrSpell = nil; logLine("治疗法术：" .. rest, true) else print("当前治疗法术：" .. db.healSpell) end; F.RefreshUI()
+    elseif cmd == "leader" then db.leader = rest; if state.leaderEdit then state.leaderEdit:SetText(rest) end; state.lastLeaderScan = 0; logLine(rest == "" and "跟随对象：自动找战士" or ("跟随对象：" .. rest), true); F.RefreshUI()
+    elseif cmd == "target" then F.UpdateLeader(); logLine("当前跟随对象：" .. tostring(state.leaderName) .. " (" .. tostring(state.leaderMode) .. ")", true); F.RefreshUI()
+    elseif cmd == "status" then
+        F.UpdateLeader(); local msg = string.format("enabled=%s follow=%s accept=%s turnin=%s reward=%s loot=%s heal=%s(%d%%,%s) leader=%s[%s] status=%s",
+            tostring(db.enabled), tostring(db.autoFollow), tostring(db.autoAccept), tostring(db.autoTurnIn), tostring(db.autoReward), tostring(db.autoLoot), tostring(db.autoHeal), db.healPct, db.healSpell, tostring(state.leaderName), tostring(state.leaderMode), state.status)
+        print("|cff55ccffFQ跟随|r " .. msg)
+    elseif cmd == "diag" then F.WriteDiag()
+    elseif cmd == "now" then followTick(); if state.lastFollowTry == now() then logLine("已发跟随请求：" .. tostring(state.followMethod or state.lastFollowErr), true) end
+    else print("ForeverQuant 智能跟随：/fqfollow · on|off · follow [on|off] · quest [on|off] · accept/turnin/reward/loot/heal [on|off] · heal 65 · spell 治疗波 · leader 名字 · target · status · diag") end
+end
+
+-- ---------------------------------------------------------------------------
+-- 初始化
+-- ---------------------------------------------------------------------------
+local function init()
+    buildUI()
+    makeHealSignal()
+    makeHealButton()
+    events:SetScript("OnUpdate", function(_, elapsed)
+        state.acc = (state.acc or 0) + (elapsed or 0)
+        if state.acc < 0.12 then return end
+        state.acc = 0
+        local ok, err = pcall(updateLoop)
+        if not ok then state.status = "tick出错：" .. tostring(err); logLine(state.status) end
+        F.RefreshUI()
+    end)
+    F.RefreshUI()
+    state.status = db.enabled and "已启用" or "待启用：点上面的总开关或输入 /fqfollow on"
+    F.RefreshUI()
+    logLine("智能跟随插件已加载")
+    if C_Timer and C_Timer.After then C_Timer.After(2.0, function() pcall(F.WriteDiag, true) end) end
+end
+F.Init = init
+
+function F.Toggle()
+    if not F.frame then return end
+    if F.frame:IsShown() then F.frame:Hide(); return end
+    F.UpdateLeader(); F.RefreshUI(); F.frame:Show()
+end
+function F.OnAddonCompartmentClick() F.Toggle() end
+function ForeverQuantFollow_OnAddonCompartmentClick() F.Toggle() end
+
+local loader = CreateFrame("Frame")
+loader:RegisterEvent("ADDON_LOADED")
+loader:SetScript("OnEvent", function(_, _, loadedName)
+    if loadedName == ADDON and not F.loaded then
+        initDB()
+        F.db = db
+        F.loaded = true
+        init()
+    end
+end)
+_G.FOREVERQUANT_FOLLOW_DEFAULTS = DEFAULTS
+_G.FOREVERQUANT_FOLLOW = F
+
+SLASH_FQFOLLOW1 = "/fqfollow"
+SLASH_FQFOLLOW2 = "/fqf"
+SLASH_FQFOLLOW3 = "/智能跟随"
+function SlashCmdList.FQFOLLOW(msg) slash(msg) end

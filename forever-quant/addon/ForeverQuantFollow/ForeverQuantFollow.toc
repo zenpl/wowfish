@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: ForeverQuant 智能跟随
+## Notes: 跟随战士、自动交接任务、拾取与治疗开关；治疗按键由电脑端助手转发到安全施法按钮。
+## Version: 0.1.0
+## Author: ForeverQuant
+## SavedVariables: ForeverQuantFollowDB
+## OptionalDeps: ForeverQuant
+## IconTexture: Interface\Icons\Ability_Tracking
+## AddonCompartmentFunc: ForeverQuantFollow_OnAddonCompartmentClick
+ForeverQuantFollow.lua

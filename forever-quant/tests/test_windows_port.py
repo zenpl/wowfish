@@ -69,7 +69,7 @@ class TestWindowsSignalReader(unittest.TestCase):
             return self.agent.read_screen()
 
     def test_no_signal_in_empty_frame(self):
-        self.assertEqual(self.read(self.screen()), {"press": None, "fish": False, "guard": None, "walk": 0})
+        self.assertEqual(self.read(self.screen()), {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False})
 
     def test_slow_disenchant_signal_maps_to_f8(self):
         # 插件：品红，绿色通道 = 键在 DE_KEYS 里的序号 * 30；F8 是第 1 个（30）。
@@ -89,6 +89,11 @@ class TestWindowsSignalReader(unittest.TestCase):
         self.assertFalse(self.agent.FISHING_SUPPORTED)
         out = self.read(self.screen((255, 255, 0), y=44, size=14))
         self.assertTrue(out["fish"])
+
+    def test_heal_request_is_amber_and_distinct_from_fishing(self):
+        out = self.read(self.screen((255, 209, 0), x=0, y=84, size=14))
+        self.assertTrue(out["heal"])
+        self.assertFalse(out["fish"])
 
     def test_walk_signal_decodes_command(self):
         # 上游 2026-12 新增：绿+蓝，蓝通道 = 走路指令号 x 30。
@@ -110,7 +115,7 @@ class TestWindowsSignalReader(unittest.TestCase):
 
     def test_missing_window_returns_empty_state(self):
         with mock.patch.object(self.agent.vision, "win_rect", side_effect=RuntimeError("没找到魔兽窗口")):
-            self.assertEqual(self.agent.read_screen(), {"press": None, "fish": False, "guard": None, "walk": 0})
+            self.assertEqual(self.agent.read_screen(), {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False})
 
 
 @unittest.skipUnless(IS_WIN, "Windows walker")
