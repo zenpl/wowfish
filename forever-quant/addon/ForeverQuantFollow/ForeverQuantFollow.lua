@@ -26,7 +26,7 @@ local DEFAULTS = {
     autoFollow = true, autoAccept = true, autoTurnIn = true, autoReward = true,
     autoLoot = true, autoHeal = true, autoCallBack = true,
     autoChest = true, autoQuestObj = true, autoGather = true,
-    autoChain = true, chainManaPct = 60, chainSpell = "闪电链",
+    autoChain = true, chainManaPct = 60, chainSpell = "地震术",
     leader = "", healPct = 65, healSpell = "治疗波",
 }
 
@@ -41,6 +41,8 @@ local function initDB()
     if type(db.healPct) ~= "number" then db.healPct = 65 end
     db.healPct = math.max(5, math.min(95, math.floor(db.healPct)))
     if type(db.healSpell) ~= "string" or db.healSpell == "" then db.healSpell = "治疗波" end
+    -- 旧版默认的读条闪电链改为瞬发地震术；只有仍在使用旧默认值时才迁移，保留用户手动指定的其它技能。
+    if type(db.chainSpell) ~= "string" or db.chainSpell == "" or db.chainSpell == "闪电链" then db.chainSpell = "地震术" end
     if type(db.log) ~= "table" then db.log = {} end
     db.enabled = false        -- 总闸绝不从存档自动恢复：每次登录/重载默认关闭，必须手动打开
     return db
@@ -90,7 +92,7 @@ local CHECK_KEYS = {
     { "autoHeal", "自动治疗队友" }, { "autoLoot", "自动拾取" },
     { "autoCallBack", "跟丢时小队呼叫" }, { "autoChest", "自动开箱子" },
     { "autoQuestObj", "自动交互任务物品" }, { "autoGather", "自动采集（脱队/报备）" },
-    { "autoChain", "蓝量够时补闪电链" },
+    { "autoChain", "蓝量够时补地震术" },
 }
 local function makeButton(parent, text, x, y, w, h, font, onClick)
     local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
@@ -214,7 +216,7 @@ function F.RefreshUI()
             b.box:SetTexture(on and "Interface\\Buttons\\UI-CheckBox-Check" or nil)
             b.box:SetShown(on)
             b.label:SetTextColor(on and 0.45 or 0.55, on and 0.95 or 0.55, on and 0.55 or 0.55)
-            if key == "autoChain" then b.label:SetText(string.format("蓝≥%d%%时补闪电链", tonumber(db.chainManaPct) or 60)) end
+            if key == "autoChain" then b.label:SetText(string.format("蓝≥%d%%时补地震术", tonumber(db.chainManaPct) or 60)) end
         end
     end
     if state.healLabel then state.healLabel:SetText("自动治疗阈值（点右按钮切换）：低于 " .. tostring(db.healPct) .. "%") end
@@ -1186,7 +1188,7 @@ local function healTick()
 end
 
 -- ---------------------------------------------------------------------------
--- 自动闪电链：只补战士正在战斗的目标；蓝量阈值由保密曲线着色，助手只看亮蓝色脉冲。
+-- 自动地震术：只补战士正在战斗的目标；蓝量阈值由保密曲线着色，助手只看亮蓝色脉冲。
 -- ---------------------------------------------------------------------------
 local chainButton, chainIcon, chainLabel
 local function makeChainButton()
@@ -1194,12 +1196,12 @@ local function makeChainButton()
     chainButton:SetSize(34, 34); chainButton:SetPoint("CENTER", UIParent, "CENTER", 44, -230)
     chainButton:SetFrameStrata("MEDIUM"); chainButton:RegisterForClicks("AnyDown")
     chainButton:SetAttribute("type", "spell"); chainButton:SetAttribute("spell", db.chainSpell)
-    chainIcon = chainButton:CreateTexture(nil, "ARTWORK"); chainIcon:SetAllPoints(); chainIcon:SetTexture("Interface\\Icons\\Spell_Nature_ChainLightning")
-    chainLabel = chainButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); chainLabel:SetPoint("BOTTOM", 0, -15); chainLabel:SetText("闪电链")
+    chainIcon = chainButton:CreateTexture(nil, "ARTWORK"); chainIcon:SetAllPoints(); chainIcon:SetTexture("Interface\\Icons\\Spell_Nature_EarthShock")
+    chainLabel = chainButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); chainLabel:SetPoint("BOTTOM", 0, -15); chainLabel:SetText("地震术")
     chainButton:SetAlpha(0.92)
     if chainButton.SetScript then
         chainButton:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("智能跟随 · 安全闪电链按钮", 1, 1, 1)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("智能跟随 · 安全地震术按钮", 1, 1, 1)
             GameTooltip:AddLine("Shift+F7；目标=当前跟随队友的目标", 0.9, 0.9, 0.9); GameTooltip:Show()
         end)
         chainButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1295,15 +1297,15 @@ local function chainTick(t)
         local curve, err = buildChainManaCurve()
         state.chainCurve, state.chainCurvePct, state.chainCurveErr = curve, db.chainManaPct, err
         if not curve then
-            hideChain(); logLine("自动闪电链蓝量曲线构建失败：" .. tostring(err), false)
-            setStatus("自动闪电链不可用：" .. tostring(err)); return
+            hideChain(); logLine("自动地震术蓝量曲线构建失败：" .. tostring(err), false)
+            setStatus("自动地震术不可用：" .. tostring(err)); return
         end
     end
-    if type(UnitPowerPercent) ~= "function" then hideChain(); state.chainBlocked = true; setStatus("自动闪电链不可用：缺少 UnitPowerPercent"); return end
+    if type(UnitPowerPercent) ~= "function" then hideChain(); state.chainBlocked = true; setStatus("自动地震术不可用：缺少 UnitPowerPercent"); return end
     local okp, color = pcall(UnitPowerPercent, "player", 0, false, state.chainCurve)
     if not okp or not color or type(color.GetRGBA) ~= "function" then
         hideChain(); state.chainBlocked = true
-        if not state.chainBlockedLogged then state.chainBlockedLogged = true; logLine("自动闪电链：未能取得保密法力颜色：" .. tostring(color), false) end
+        if not state.chainBlockedLogged then state.chainBlockedLogged = true; logLine("自动地震术：未能取得保密法力颜色：" .. tostring(color), false) end
         return
     end
     local okc2, r, g, b, a = pcall(color.GetRGBA, color)
@@ -1311,7 +1313,7 @@ local function chainTick(t)
     local okv, verr = pcall(chainTex.SetVertexColor, chainTex, r, g, b, a)
     if not okv then
         hideChain(); state.chainBlocked = true
-        if not state.chainBlockedLogged then state.chainBlockedLogged = true; logLine("自动闪电链：法力颜色上屏失败：" .. tostring(verr), false) end
+        if not state.chainBlockedLogged then state.chainBlockedLogged = true; logLine("自动地震术：法力颜色上屏失败：" .. tostring(verr), false) end
         return
     end
     state.chainBlocked = false
@@ -1319,9 +1321,9 @@ local function chainTick(t)
     state.chainTargetToken = lt; state.chainTargetName = UnitName(lt) or "?"
     if state.chainCurveLoggedPct ~= db.chainManaPct then
         state.chainCurveLoggedPct = db.chainManaPct
-        logLine(string.format("自动闪电链就绪：%s，蓝量≥%d%%时亮蓝脉冲 → Shift+F7 对 %s 施放", tostring(db.chainSpell), db.chainManaPct, tostring(state.chainTargetName)), false)
+        logLine(string.format("自动地震术就绪：%s，蓝量≥%d%%时亮蓝脉冲 → Shift+F7 对 %s 施放", tostring(db.chainSpell), db.chainManaPct, tostring(state.chainTargetName)), false)
     end
-    local msg = string.format("闪电链待命：蓝≥%d%% → %s 的目标 %s", db.chainManaPct, tostring(state.leaderName), tostring(state.chainTargetName))
+    local msg = string.format("地震术待命：蓝≥%d%% → %s 的目标 %s", db.chainManaPct, tostring(state.leaderName), tostring(state.chainTargetName))
     if state.chainMonitorMsg ~= msg then state.chainMonitorMsg = msg; setStatus(msg) end
 end
 
@@ -1347,7 +1349,7 @@ local function onEvent(_, event, ...)
             state.chainPulseUntil = now(); state.nextChainAt = now() + 6.0
             showChainSignal(false); state.chainMeterShown = false
             setStatus("已施放 " .. a2 .. " → " .. tostring(state.chainTargetName or "战士目标"))
-            logLine("闪电链成功施放：" .. a2 .. " → " .. tostring(state.chainTargetName or "?"), false)
+            logLine("地震术成功施放：" .. a2 .. " → " .. tostring(state.chainTargetName or "?"), false)
         end
     elseif event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
         local a1, a2 = ...
@@ -1364,8 +1366,8 @@ local function onEvent(_, event, ...)
                 state.lastChainFail = now(); state.lastChainFailSpell = a2
                 state.chainPulseUntil = now(); state.nextChainAt = now() + 4.0
                 showChainSignal(false); state.chainMeterShown = false
-                setStatus("闪电链未成功：" .. a2 .. "（蓝量/射程/冷却）")
-                logLine("闪电链未成功施放：" .. a2, false)
+                setStatus("地震术未成功：" .. a2 .. "（蓝量/射程/冷却）")
+                logLine("地震术未成功施放：" .. a2, false)
             end
         end
     elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "PLAYER_TARGET_CHANGED" or event == "UNIT_CONNECTION" or event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
@@ -1540,9 +1542,9 @@ local function slash(msg)
     elseif cmd == "chest" then if v == nil then db.autoChest = not db.autoChest else db.autoChest = v end; logLine("自动开箱子：" .. (db.autoChest and "开" or "关"), true); F.RefreshUI()
     elseif cmd == "questobj" or cmd == "qitem" then if v == nil then db.autoQuestObj = not db.autoQuestObj else db.autoQuestObj = v end; logLine("自动交互任务物品：" .. (db.autoQuestObj and "开" or "关"), true); F.RefreshUI()
     elseif cmd == "gather" then if v == nil then db.autoGather = not db.autoGather else db.autoGather = v end; logLine("自动采集：" .. (db.autoGather and "开" or "关"), true); F.RefreshUI()
-    elseif cmd == "chain" then if v == nil then db.autoChain = not db.autoChain else db.autoChain = v end; logLine("自动闪电链：" .. (db.autoChain and "开" or "关"), true); F.RefreshUI()
-    elseif cmd == "chainmana" then local n = tonumber(rest); if n then db.chainManaPct = math.max(5, math.min(95, math.floor(n))); logLine("闪电链蓝量阈值：" .. db.chainManaPct .. "%", true) else print("用法：/fqfollow chainmana 60") end; F.RefreshUI()
-    elseif cmd == "chainspell" then if rest ~= "" then db.chainSpell = rest; state.chainAttrSpell = nil; logLine("闪电链法术：" .. rest, true) else print("当前闪电链法术：" .. db.chainSpell) end; F.RefreshUI()
+    elseif cmd == "chain" then if v == nil then db.autoChain = not db.autoChain else db.autoChain = v end; logLine("自动地震术：" .. (db.autoChain and "开" or "关"), true); F.RefreshUI()
+    elseif cmd == "chainmana" then local n = tonumber(rest); if n then db.chainManaPct = math.max(5, math.min(95, math.floor(n))); logLine("地震术蓝量阈值：" .. db.chainManaPct .. "%", true) else print("用法：/fqfollow chainmana 60") end; F.RefreshUI()
+    elseif cmd == "chainspell" then if rest ~= "" then db.chainSpell = rest; state.chainAttrSpell = nil; logLine("地震术法术：" .. rest, true) else print("当前地震术法术：" .. db.chainSpell) end; F.RefreshUI()
     elseif cmd == "quest" or cmd == "quests" then if v == nil then db.autoAccept = not db.autoAccept; db.autoTurnIn = db.autoAccept else db.autoAccept = v; db.autoTurnIn = v end; logLine("自动任务交接：" .. ((db.autoAccept or db.autoTurnIn) and "开" or "关"), true); F.RefreshUI()
     elseif cmd == "accept" then if v == nil then db.autoAccept = not db.autoAccept else db.autoAccept = v end; F.RefreshUI()
     elseif cmd == "turnin" then if v == nil then db.autoTurnIn = not db.autoTurnIn else db.autoTurnIn = v end; F.RefreshUI()
@@ -1562,7 +1564,7 @@ local function slash(msg)
         print("|cff55ccffFQ跟随|r " .. msg)
     elseif cmd == "diag" then F.WriteDiag()
     elseif cmd == "now" then followTick(); if state.lastFollowTry == now() then logLine("已发跟随请求：" .. tostring(state.followMethod or state.lastFollowErr), true) end
-    else print("ForeverQuant 智能跟随：/fqfollow · on|off · follow [on|off] · call [on|off] · chest/questobj/gather [on|off] · chain [on|off] · chainmana 60 · chainspell 闪电链 · quest [on|off] · accept/turnin/reward/loot/heal [on|off] · heal 65 · spell 治疗波 · leader 名字 · target · status · diag") end
+    else print("ForeverQuant 智能跟随：/fqfollow · on|off · follow [on|off] · call [on|off] · chest/questobj/gather [on|off] · chain [on|off] · chainmana 60 · chainspell 地震术 · quest [on|off] · accept/turnin/reward/loot/heal [on|off] · heal 65 · spell 治疗波 · leader 名字 · target · status · diag") end
 end
 
 -- ---------------------------------------------------------------------------

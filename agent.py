@@ -74,12 +74,13 @@ def read_screen():
         block = b[pos[0]:pos[0] + 10, pos[1]:pos[1] + 10]
         if int(block.max()) - int(block.min()) <= 6:
             out["interact"] = True
-    # 智能跟随·闪电链：左上 (0,108) 的 14x14 法力曲线色块；蓝量够=亮天蓝，低蓝=暗蓝（助手不按）。
+    # 智能跟随·地震术：左上 (0,108) 的 14x14 法力曲线色块；蓝量够=亮天蓝，低蓝=暗蓝（助手不按）。
     region = img[108:122, 0:14]
     if region.shape[0] == 14 and region.shape[1] == 14:
         rr, gg, bb = region[:, :, 0], region[:, :, 1], region[:, :, 2]
-        chain_mask = (rr > 70) & (rr < 190) & (gg > 160) & (gg < 250) & (bb > 220)
-        out["chain_ready"] = int(chain_mask.sum()) >= int(chain_mask.size * 0.8)
+        # 实测亮天蓝块内部约(115,217,255)，边缘有抗锯齿，不能用80%整块匹配。
+        chain_mask = (abs(rr - 115) <= 35) & (abs(gg - 217) <= 35) & (bb > 230)
+        out["chain_ready"] = int(chain_mask.sum()) >= 40
     for name, m in (("ok", (g > 243) & (r < 12) & (b < 12)), ("full", (r > 243) & (g < 12) & (b < 12)),
                     ("dead", (r > 243) & (g > 116) & (g < 140) & (b < 12))):
         if vision.solid_block(m) is not None:
@@ -299,7 +300,7 @@ def main():
     ap.add_argument("--heal-key", default="SHIFT+F9", help="安全治疗按钮的按键，必须和插件绑定一致 (默认 SHIFT+F9)")
     ap.add_argument("--follow-key", default="SHIFT+F8", help="插件 /follow 宏的按键，必须和插件绑定一致 (默认 SHIFT+F8)")
     ap.add_argument("--follow-interact-key", default="SHIFT+F10", help="智能跟随自动交互键（与插件的 SHIFT-F10 一致）")
-    ap.add_argument("--chain-key", default="SHIFT+F7", help="自动闪电链安全按钮的按键，必须和插件绑定一致 (默认 SHIFT+F7)")
+    ap.add_argument("--chain-key", default="SHIFT+F7", help="自动地震术安全按钮的按键，必须和插件绑定一致 (默认 SHIFT+F7)")
     ap.add_argument("--de-interval", type=float, default=4.6, help="自动分解两次按键的平均间隔秒数 (默认 4.6)")
     ap.add_argument("--no-analysis", action="store_true", help="不启动行情分析")
     ap.add_argument("--no-fishing", action="store_true", help="不处理钓鱼信号（Windows 默认）")
@@ -354,21 +355,16 @@ def main():
                 time.sleep(0.02)
                 continue
 
-            # 0.4) 智能跟随的跟随请求：按 follow_key（默认 Shift+F8）执行插件生成的 /follow 宏（直调 FollowUnit 被拦）
+            # 四个信号独立处理、不阻塞彼此：某个持续亮着的色块（例如低血仍无法施法）不能饿死交互/拾取。
+            # 每个信号用上升沿触发一次，消失后才允许下一次。
             if scr.get("follow"):
                 if not follow_active:
                     tap_chord(kb, args.follow_key)
                     follow_active = True
                     log(f"收到智能跟随请求：已按 {args.follow_key}（/follow 宏）")
-                t0 = time.time()
-                while time.time() - t0 < 2.0:
-                    if not read_screen().get("follow"):
-                        break
-                    time.sleep(0.03)
-                continue
-            follow_active = False
+            else:
+                follow_active = False
 
-            # 0.45) 智能跟随的自动交互：按 follow_interact_key（默认 SHIFT+F10）使用游戏内置的“与目标互动”
             if scr.get("interact"):
                 if not interact_active:
                     tap_chord(kb, args.follow_interact_key)
@@ -376,43 +372,26 @@ def main():
                     interact_total += 1
                     if interact_total == 1 or interact_total % 20 == 0:
                         log(f"收到自动交互请求：已按 {args.follow_interact_key} 共 {interact_total} 次")
-                t0 = time.time()
-                while time.time() - t0 < 2.0:
-                    if not read_screen().get("interact"):
-                        break
-                    time.sleep(0.03)
-                continue
-            interact_active = False
+            else:
+                interact_active = False
 
-            # 0.5) 智能跟随的低血信号：色块由游戏安全曲线按血量变成粉红时才按；变绿/隐藏后可再按
             if scr.get("heal_low"):
                 if not heal_active:
                     tap_chord(kb, args.heal_key)
                     heal_active = True
                     log(f"收到低血颜色信号：已按 {args.heal_key}（安全施法按钮）")
-                t0 = time.time()
-                while time.time() - t0 < 2.0:
-                    if not read_screen().get("heal_low"):
-                        break
-                    time.sleep(0.03)
-                continue
-            heal_active = False
+            else:
+                heal_active = False
 
-            # 0.6) 智能跟随的蓝量充足信号：灭掉暗蓝/绿色后，每段亮天蓝脉冲只按一次安全按钮
             if scr.get("chain_ready"):
                 if not chain_active:
                     tap_chord(kb, args.chain_key)
                     chain_active = True
                     chain_total += 1
                     if chain_total == 1 or chain_total % 20 == 0:
-                        log(f"收到蓝量充足信号：已按 {args.chain_key} 补闪电链（第 {chain_total} 次）")
-                t0 = time.time()
-                while time.time() - t0 < 2.0:
-                    if not read_screen().get("chain_ready"):
-                        break
-                    time.sleep(0.03)
-                continue
-            chain_active = False
+                        log(f"收到蓝量充足信号：已按 {args.chain_key} 补地震术（第 {chain_total} 次）")
+            else:
+                chain_active = False
 
             # 1) 买入 / 上架：按一次，等信号消失
             if scr["press"] and scr["press"][1] == "fast":
