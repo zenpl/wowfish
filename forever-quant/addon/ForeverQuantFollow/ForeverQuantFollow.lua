@@ -310,7 +310,8 @@ local function findLeader()
     local best, bn, bmode, brank, bd
     for _, c in ipairs(units) do
         local u = c.unit
-        local _, class = UnitClass and UnitClass(u)
+        local _, class
+        if UnitClass then local okc, _, c = pcall(UnitClass, u); if okc then class = c end end
         if class == "WARRIOR" then
             local dead = UnitIsDeadOrGhost and UnitIsDeadOrGhost(u) and true or false
             local rank = c.prio + (dead and 100 or 0)      -- 同小队活着 > 其他小队活着 > 团外目标 > 死亡，层级优先于距离
