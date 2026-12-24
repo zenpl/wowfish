@@ -31,7 +31,7 @@ log = fisher.log
 
 def read_screen():
     """读左上角一小片，返回按键请求、钓鱼/走路/跟随/治疗信号与保护状态。"""
-    out = {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "follow": False}
+    out = {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "follow": False, "interact": False}
     try:
         x, y, w, h = vision.win_rect()
         img = vision.grab(x, y, 40, 170 if sys.platform == "darwin" else 130)      # macOS 窗口有标题栏，信号块靠下一点
@@ -66,6 +66,11 @@ def read_screen():
         block = g[pos[0]:pos[0] + 10, pos[1]:pos[1] + 10]
         if int(block.max()) - int(block.min()) <= 6:
             out["follow"] = True
+    pos = vision.solid_block((r < 12) & (g < 12) & (b > 243))                  # 自动交互（开箱/任务物品/采集）：纯蓝色块
+    if pos is not None:
+        block = b[pos[0]:pos[0] + 10, pos[1]:pos[1] + 10]
+        if int(block.max()) - int(block.min()) <= 6:
+            out["interact"] = True
     for name, m in (("ok", (g > 243) & (r < 12) & (b < 12)), ("full", (r > 243) & (g < 12) & (b < 12)),
                     ("dead", (r > 243) & (g > 116) & (g < 140) & (b < 12))):
         if vision.solid_block(m) is not None:
@@ -284,6 +289,7 @@ def main():
     ap.add_argument("--interact-key", default="F10", help="'与目标互动'的按键 (默认 F10)")
     ap.add_argument("--heal-key", default="F13", help="安全治疗按钮的按键，必须和插件绑定一致 (默认 F13)")
     ap.add_argument("--follow-key", default="SHIFT+F8", help="插件 /follow 宏的按键，必须和插件绑定一致 (默认 SHIFT+F8)")
+    ap.add_argument("--follow-interact-key", default="SHIFT+F10", help="智能跟随自动交互键（与插件的 SHIFT-F10 一致）")
     ap.add_argument("--de-interval", type=float, default=4.6, help="自动分解两次按键的平均间隔秒数 (默认 4.6)")
     ap.add_argument("--no-analysis", action="store_true", help="不启动行情分析")
     ap.add_argument("--no-fishing", action="store_true", help="不处理钓鱼信号（Windows 默认）")
@@ -317,7 +323,7 @@ def main():
         log("Windows 交易端：未移植听声钓鱼，游戏里请勿开启「自动钓鱼」。")
     elif not fishing_enabled:
         log("已加 --no-fishing：忽略游戏里的钓鱼请求。")
-    de_active, de_presses, fast_total, fish_on, fish_block_said, heal_active, follow_active = False, 0, 0, False, None, False, False
+    de_active, de_presses, fast_total, fish_on, fish_block_said, heal_active, follow_active, interact_active, interact_total = False, 0, 0, False, None, False, False, False, 0
     try:
         while True:
             analysis.tick()
@@ -351,6 +357,22 @@ def main():
                     time.sleep(0.03)
                 continue
             follow_active = False
+
+            # 0.45) 智能跟随的自动交互：按 follow_interact_key（默认 SHIFT+F10）使用游戏内置的“与目标互动”
+            if scr.get("interact"):
+                if not interact_active:
+                    tap_chord(kb, args.follow_interact_key)
+                    interact_active = True
+                    interact_total += 1
+                    if interact_total == 1 or interact_total % 20 == 0:
+                        log(f"收到自动交互请求：已按 {args.follow_interact_key} 共 {interact_total} 次")
+                t0 = time.time()
+                while time.time() - t0 < 2.0:
+                    if not read_screen().get("interact"):
+                        break
+                    time.sleep(0.03)
+                continue
+            interact_active = False
 
             # 0.5) 智能跟随的治疗请求：只按一次安全按钮；请求块消失才允许下一次
             if scr.get("heal"):

@@ -14,10 +14,14 @@ local FOLLOW_BINDING = "SHIFT-F8"
 local FOLLOW_MACRO = "FQ跟随"
 local FOLLOW_SIGNAL = { 0.0, 1.0, 1.0, 1.0 }
 local followSignal, followTex, makeFollowSignal, showFollowSignal
+local INTERACT_KEY = "SHIFT-F10"
+local INTERACT_SIGNAL = { 0.0, 0.0, 1.0, 1.0 }
+local interactSignal, interactTex, makeInteractSignal, showInteractSignal
 local DEFAULTS = {
     enabled = false,
     autoFollow = true, autoAccept = true, autoTurnIn = true, autoReward = true,
     autoLoot = true, autoHeal = true, autoCallBack = true,
+    autoChest = true, autoQuestObj = true, autoGather = true,
     leader = "", healPct = 65, healSpell = "治疗波",
 }
 
@@ -74,12 +78,13 @@ end
 -- ---------------------------------------------------------------------------
 -- 面板
 -- ---------------------------------------------------------------------------
-local W, H = 610, 510
+local W, H = 610, 548
 local CHECK_KEYS = {
     { "autoFollow", "自动恢复跟随" }, { "autoAccept", "自动接任务" },
     { "autoTurnIn", "自动交任务" }, { "autoReward", "任务奖励自动选第一个" },
     { "autoHeal", "自动治疗队友" }, { "autoLoot", "自动拾取" },
-    { "autoCallBack", "跟丢时小队呼叫" },
+    { "autoCallBack", "跟丢时小队呼叫" }, { "autoChest", "自动开箱子" },
+    { "autoQuestObj", "自动交互任务物品" }, { "autoGather", "自动采集（脱队/报备）" },
 }
 local function makeButton(parent, text, x, y, w, h, font, onClick)
     local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
@@ -107,7 +112,11 @@ local function buildUI()
     sub:SetPoint("TOPLEFT", 18, -40); sub:SetWidth(W - 36); sub:SetJustifyH("LEFT")
     sub:SetText("跟队友：自动恢复跟随 / 面前任务交接 / 自动拾取 / 请求电脑端助手按安全键治疗。默认关闭，Shift 临时跳过。")
 
-    local enable = makeButton(frame, "", 18, -66, W - 36, 34, "GameFontNormal", function()
+    -- 总开关用“独立状态标签 + 明确动作按钮”显示，不再把状态和动作混在一句按钮文字里。
+    local enableState = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    enableState:SetPoint("TOPLEFT", 22, -77); enableState:SetWidth(292); enableState:SetJustifyH("LEFT")
+    state.enableStatusText = enableState
+    local enable = makeButton(frame, "", 320, -68, W - 338, 32, "GameFontNormal", function()
         db.enabled = not db.enabled; setStatus(db.enabled and "已启用" or "已停用"); logLine(db.enabled and "总开关开" or "总开关关", true); F.RefreshUI()
     end)
     state.enableButton = enable
@@ -132,9 +141,9 @@ local function buildUI()
     end
 
     local lf = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    lf:SetPoint("TOPLEFT", 22, -262); lf:SetText("跟随对象（队友名，留空=优先同小队最近的队友；可点“选队友”）")
+    lf:SetPoint("TOPLEFT", 22, -300); lf:SetText("跟随对象（队友名，留空=优先同小队最近的队友；可点“选队友”）")
     local eb = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
-    eb:SetSize(330, 26); eb:SetPoint("TOPLEFT", 23, -288); eb:SetAutoFocus(false); eb:SetMaxLetters(80)
+    eb:SetSize(330, 26); eb:SetPoint("TOPLEFT", 23, -326); eb:SetAutoFocus(false); eb:SetMaxLetters(80)
     eb:SetText(db.leader)
     local function saveLeader()
         local v = trim(eb:GetText()); db.leader = v; eb:SetText(v); eb:ClearFocus()
@@ -143,14 +152,14 @@ local function buildUI()
     end
     eb:SetScript("OnEnterPressed", saveLeader); eb:SetScript("OnEscapePressed", function() eb:ClearFocus(); eb:SetText(db.leader) end)
     state.leaderEdit = eb
-    local choose = makeButton(frame, "选队友", 365, -289, 76, 24, "GameFontNormalSmall", function() F.ShowLeaderPicker() end)
-    local clear = makeButton(frame, "自动选", 447, -289, 70, 24, "GameFontNormalSmall", function() eb:SetText(""); saveLeader() end)
+    local choose = makeButton(frame, "选队友", 365, -327, 76, 24, "GameFontNormalSmall", function() F.ShowLeaderPicker() end)
+    local clear = makeButton(frame, "自动选", 447, -327, 70, 24, "GameFontNormalSmall", function() eb:SetText(""); saveLeader() end)
     local tip = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    tip:SetPoint("TOPLEFT", 524, -292); tip:SetText("任意队友")
+    tip:SetPoint("TOPLEFT", 524, -330); tip:SetText("任意队友")
 
     local healLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    healLabel:SetPoint("TOPLEFT", 22, -330)
-    local healBtn = makeButton(frame, "", 330, -319, 180, 24, "GameFontNormalSmall", function()
+    healLabel:SetPoint("TOPLEFT", 22, -368)
+    local healBtn = makeButton(frame, "", 330, -357, 180, 24, "GameFontNormalSmall", function()
         local seq = { 50, 60, 65, 70, 75, 80 }
         local nxt = seq[1]
         for _, v in ipairs(seq) do if v > db.healPct then nxt = v; break end end
@@ -158,20 +167,20 @@ local function buildUI()
     end)
     state.healBtn = healBtn; state.healLabel = healLabel
     local spellInfo = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    spellInfo:SetPoint("TOPLEFT", 22, -356); spellInfo:SetWidth(W - 44); spellInfo:SetJustifyH("LEFT")
+    spellInfo:SetPoint("TOPLEFT", 22, -394); spellInfo:SetWidth(W - 44); spellInfo:SetJustifyH("LEFT")
     spellInfo:SetText("治疗法术：" .. db.healSpell .. "（/fqfollow spell 次级治疗波 可换）。需电脑端助手在线。")
     state.spellInfo = spellInfo
 
     local statusTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    statusTitle:SetPoint("TOPLEFT", 22, -384); statusTitle:SetText("当前状态")
+    statusTitle:SetPoint("TOPLEFT", 22, -422); statusTitle:SetText("最近状态（运行反馈）")
     local status = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    status:SetPoint("TOPLEFT", 22, -405); status:SetWidth(W - 44); status:SetHeight(48); status:SetJustifyH("LEFT"); status:SetJustifyV("TOP")
+    status:SetPoint("TOPLEFT", 22, -443); status:SetWidth(W - 44); status:SetHeight(48); status:SetJustifyH("LEFT"); status:SetJustifyV("TOP")
     status:SetText(state.status)
     state.statusText = status
 
-    local diag = makeButton(frame, "写诊断（重载后可读）", 22, -461, 186, 24, "GameFontNormalSmall", function() F.WriteDiag() end)
+    local diag = makeButton(frame, "写诊断（重载后可读）", 22, -499, 186, 24, "GameFontNormalSmall", function() F.WriteDiag() end)
     local foot = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    foot:SetPoint("TOPLEFT", 222, -468); foot:SetWidth(W - 240); foot:SetJustifyH("LEFT")
+    foot:SetPoint("TOPLEFT", 222, -506); foot:SetWidth(W - 240); foot:SetJustifyH("LEFT")
     foot:SetText("命令：/fqfollow on|off · status · diag · heal 65 · loot on|off · call on|off")
     F.frame = frame
 end
@@ -180,7 +189,16 @@ function F.RefreshUI()
     if not F.frame then return end
     local e = state.enableButton
     if e then
-        e:SetText(db.enabled and "● 智能跟随：已启用（点这里停用）" or "○ 智能跟随：已停用（点这里启用）")
+        e:SetText(db.enabled and "停用智能跟随" or "启用智能跟随")
+    end
+    if state.enableStatusText then
+        if db.enabled then
+            state.enableStatusText:SetText("● 总开关：已启用（自动化运行中）")
+            state.enableStatusText:SetTextColor(0.35, 1.0, 0.45)
+        else
+            state.enableStatusText:SetText("○ 总开关：已停用（自动化暂停）")
+            state.enableStatusText:SetTextColor(0.68, 0.68, 0.68)
+        end
     end
     for _, it in ipairs(CHECK_KEYS) do
         local key, label = it[1], it[2]
@@ -454,6 +472,9 @@ local function callLeaderBack(t)
     if type(SendChatMessage) ~= "function" then return false, "no_chat_api" end
     local nm = state.leaderName ~= "" and state.leaderName or (UnitName(u) or "队友")
     local msg = tostring(nm) .. "，我跟不上了，回来一下"
+    if state.lastGatherFinishedAt and t - state.lastGatherFinishedAt <= 90 then
+        msg = tostring(nm) .. "，我采完跟不上了，回来接我一下"
+    end
     local ok, err = pcall(SendChatMessage, msg, channel)
     if not ok then state.lastComebackErr = tostring(err); return false, "send_failed" end
     state.lastComebackCall = t
@@ -462,6 +483,321 @@ local function callLeaderBack(t)
     logLine("跟随失败 → 已通过" .. (channel == "RAID" and "团队" or "小队") .. "呼叫 " .. tostring(nm) .. "：" .. msg, true)
     setStatus("跟随失败 → 已小队呼叫 " .. tostring(nm) .. " 回来")
     return true, channel
+end
+
+local function groupSay(msg)
+    local channel = teammateChatChannel(state.leaderUnit)
+    if not channel and IsInGroup then
+        local okin, ing = pcall(IsInGroup)
+        if okin and not secret(ing) and ing then
+            local isr = false
+            if IsInRaid then local okr, r = pcall(IsInRaid); if okr and not secret(r) then isr = r and true or false end end
+            channel = isr and "RAID" or "PARTY"
+        end
+    end
+    if not channel or type(SendChatMessage) ~= "function" then return false end
+    local ok, err = pcall(SendChatMessage, tostring(msg), channel)
+    if ok then state.lastGroupSay = tostring(msg) else state.lastGroupSayErr = tostring(err) end
+    return ok, channel
+end
+
+local function isGatherSpellName(name)
+    if type(name) ~= "string" then return false end
+    for _, kw in ipairs({ "采药", "草药", "采矿", "剥皮", "采集", "伐木" }) do
+        if name:find(kw, 1, true) then return true end
+    end
+    return false
+end
+
+local function currentGatherSpell()
+    local funcs = {}
+    if UnitCastingInfo then funcs[#funcs + 1] = UnitCastingInfo end
+    if UnitChannelInfo then funcs[#funcs + 1] = UnitChannelInfo end
+    for _, fn in ipairs(funcs) do
+        local ok, nm = pcall(fn, "player")
+        if ok and isGatherSpellName(nm) then return nm end
+    end
+    return nil
+end
+
+local function isGatherObjectName(name)
+    if type(name) ~= "string" then return false end
+    if name:find("矿", 1, true) or name:find("草药", 1, true) or name:find("采药", 1, true) or name:find("采矿", 1, true) or name:find("剥皮", 1, true) then return true end
+    for _, suffix in ipairs({ "草", "花", "叶", "根", "须", "菇", "藻", "藤", "参", "莲", "苔", "血" }) do
+        if #name > #suffix and name:sub(-#suffix) == suffix then return true end
+    end
+    return false
+end
+
+local function tooltipNameForSoftTarget(guid)
+    local tip = state.scanTip
+    if not tip and CreateFrame then
+        local ok, t = pcall(CreateFrame, "GameTooltip", "ForeverQuantFollowScanTip", WorldFrame or UIParent, "GameTooltipTemplate")
+        if ok and t then
+            tip = t; state.scanTip = t
+            pcall(t.SetOwner, t, WorldFrame or UIParent, "ANCHOR_NONE")
+        end
+    end
+    if tip and tip.SetUnit then
+        pcall(tip.ClearLines, tip)
+        local oks = pcall(tip.SetUnit, tip, "softinteract")
+        local n = 0
+        if oks and tip.NumLines then local okn, num = pcall(tip.NumLines, tip); if okn and type(num) == "number" then n = num end end
+        local tname = tip.GetName and tip:GetName()
+        for i = 1, n do
+            local fs = tname and _G[tname .. "TextLeft" .. i]
+            if fs and fs.GetText then
+                local okt, txt = pcall(fs.GetText, fs)
+                if okt and type(txt) == "string" and not secret(txt) then
+                    local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "")
+                    if clean ~= "" then return clean end
+                end
+            end
+        end
+        if oks and guid and tip.SetHyperlink then
+            pcall(tip.ClearLines, tip)
+            local okh = pcall(tip.SetHyperlink, tip, "unit:" .. tostring(guid))
+            if okh and tip.NumLines then
+                local okn, num = pcall(tip.NumLines, tip)
+                if okn and type(num) == "number" and num > 0 then
+                    for i = 1, num do
+                        local fs = tname and _G[tname .. "TextLeft" .. i]
+                        if fs and fs.GetText then
+                            local okt, txt = pcall(fs.GetText, fs)
+                            if okt and type(txt) == "string" and not secret(txt) then
+                                local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "")
+                                if clean ~= "" then return clean end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local cti = rawget(_G, "C_TooltipInfo")
+    if type(cti) == "table" and type(cti.GetUnit) == "function" then
+        local ok, data = pcall(cti.GetUnit, "softinteract")
+        if ok and type(data) == "table" and type(data.lines) == "table" then
+            for _, line in ipairs(data.lines) do
+                local txt = line.leftText or line.text
+                if type(txt) == "string" and not secret(txt) then
+                    local clean = txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+                    if clean ~= "" then return clean end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function classifyGameObject(info)
+    if type(info) ~= "table" then return nil end
+    local name = info.name or ""
+    if type(name) ~= "string" or secret(name) then name = "" end
+    local typ = tonumber(info.type) or -1
+    for _, skip in ipairs({ "邮箱", "邮筒", "邮件", "信件" }) do
+        if name:find(skip, 1, true) then return nil, name, typ end
+    end
+    if typ == 3 or name:find("宝箱", 1, true) then return "chest", name, typ end
+    if isGatherObjectName(name) then return "gather", name, typ end
+    return "quest", name, typ
+end
+
+local function getSoftTarget()
+    if type(UnitGUID) ~= "function" then return nil end
+    local okg, guid = pcall(UnitGUID, "softinteract")
+    if not okg or not guid or secret(guid) or type(guid) ~= "string" then return nil end
+    local isgo = false
+    if UnitIsGameObject then
+        local ok, v = pcall(UnitIsGameObject, "softinteract")
+        if ok and not secret(v) then isgo = v and true or false end
+    end
+    if not isgo and (guid:match("^GameObject%-") or guid:match("^Object%-")) then isgo = true end
+    if isgo then
+        local fields = {}
+        for part in string.gmatch(guid, "[^-]+") do fields[#fields + 1] = part end
+        local id = tonumber(fields[6]) or tonumber(fields[7])
+        local api = rawget(_G, "C_GameObjectInfo")
+        local info
+        if id and type(api) == "table" and type(api.GetGameObjectInfoByID) == "function" then
+            local oki, r = pcall(api.GetGameObjectInfoByID, id)
+            if oki and type(r) == "table" then info = r end
+        end
+        if not info then
+            -- 这台客户端没有 C_GameObjectInfo：退回 UnitName / 隐藏游戏提示框来取对象名。
+            local name
+            local okn, nm = pcall(UnitName, "softinteract")
+            if okn and type(nm) == "string" and not secret(nm) and nm ~= "" then name = nm end
+            if not name or name == "" then name = tooltipNameForSoftTarget(guid) end
+            if name and name ~= "" then
+                local kind, clean, typ = classifyGameObject({ name = name, type = -1 })
+                return { guid = guid, id = id, kind = kind, name = clean, gotype = typ, nameVia = "unit/tooltip" }
+            end
+            if type(api) == "table" and type(api.GetGameObjectInfoByID) == "function" then
+                state.goRequested = state.goRequested or {}
+                if id and not state.goRequested[id] and type(api.RequestLoadGameObjectByID) == "function" then
+                    state.goRequested[id] = true
+                    pcall(api.RequestLoadGameObjectByID, id)
+                end
+                return { guid = guid, id = id, kind = "loading" }
+            end
+            -- 实在读不到名字：归入通用“任务物品/其他交互物”，由 autoQuestObj 开关控制。
+            return { guid = guid, id = id, kind = "quest", name = "交互物", nameVia = "none" }
+        end
+        local kind, name, typ = classifyGameObject(info)
+        return { guid = guid, id = id, kind = kind, name = name, gotype = typ }
+    end
+    -- 非 gameobject：只把可剥皮的尸体会归到“采集”，活着的 NPC/玩家一律不按交互。
+    local okp, isplayer = pcall(UnitIsPlayer, "softinteract")
+    if okp and not secret(isplayer) and isplayer then return nil end
+    local okd, dead = pcall(UnitIsDeadOrGhost, "softinteract")
+    if okd and not secret(dead) and dead then
+        return { guid = guid, kind = "gather", name = (UnitName and UnitName("softinteract")) or "尸体", corpse = true }
+    end
+    return nil
+end
+
+local function startGather(spell, t)
+    state.gatherActive = true; state.gatherSpell = spell; state.gatherStartedAt = t; state.gatherSeenAt = t
+    state.gatherEndAt = nil; state.gatherLootWaitAt = nil; state.gatherInterrupted = false; state.gatherLootSeen = false
+    state.gatherGuid = state.interactPressGuid
+    state.followPending = nil; state.followFailureStreak = 0; state.interactHoldUntil = t + 2.0
+    showInteractSignal(false); state.interactSignalUntil = nil
+    local ok = groupSay("我去" .. tostring(spell) .. "了，先脱队一下，采完自己跟上～")
+    state.lastGatherStart = spell; state.lastGatherStartNotified = ok
+    logLine("开始采集：" .. tostring(spell) .. (ok and "，已通知小队" or "（未在队伍，未通知）"), false)
+    setStatus("采集中：" .. tostring(spell) .. "（已脱队/暂停跟随，采完自动恢复）")
+end
+
+local function finishGather(t)
+    local spell = state.gatherSpell or "采集"
+    local interrupted = state.gatherInterrupted and true or false
+    local guid = state.gatherGuid
+    state.gatherActive = false; state.gatherSpell = nil; state.gatherEndAt = nil; state.gatherLootWaitAt = nil
+    state.gatherStartedAt = nil; state.gatherGuid = nil
+    state.lastGatherFinishedAt = t
+    state.lastFollowTry = 0; state.followFailureStreak = 0
+    state.interactSkip = state.interactSkip or {}
+    if guid then state.interactSkip[guid] = t + 6 end
+    local msg = interrupted and "采集被打断了，我继续跟上～" or (tostring(spell) .. "完了，我正在跟上～")
+    local ok = groupSay(msg)
+    state.lastGatherResult = msg; state.lastGatherNotified = ok
+    logLine((ok and "已通知小队：" or "采集结束（未在队伍，未通知）：") .. msg, false)
+    setStatus("采集结束，正在恢复跟随" .. (ok and "（已通知小队）" or ""))
+end
+
+local function gatherTick(t)
+    if not db.enabled or not db.autoGather then
+        if state.gatherActive then state.gatherActive = false; state.gatherSpell = nil; state.gatherEndAt = nil; state.gatherLootWaitAt = nil; state.gatherGuid = nil end
+        return
+    end
+    local spell = currentGatherSpell()
+    if spell then
+        state.gatherSeenAt = t
+        if not state.gatherActive then startGather(spell, t) end
+        state.gatherEndAt = nil; state.gatherLootWaitAt = nil
+        return
+    end
+    if not state.gatherActive then return end
+    if LootFrame and LootFrame.IsShown and LootFrame:IsShown() then
+        state.gatherLootSeen = true
+        state.gatherLootWaitAt = state.gatherLootWaitAt or t
+        if t - state.gatherLootWaitAt < 4.0 then state.gatherEndAt = nil; return end
+    else
+        state.gatherLootWaitAt = nil
+    end
+    if not state.gatherEndAt then state.gatherEndAt = t + 0.9 end
+    if t >= state.gatherEndAt then finishGather(t) end
+end
+
+local function anyObjectAuto()
+    return db.autoChest or db.autoQuestObj or db.autoGather
+end
+
+local function restoreSoftInteractCvars()
+    local getv = (C_CVar and C_CVar.GetCVar) or GetCVar
+    local setv = (C_CVar and C_CVar.SetCVar) or SetCVar
+    if type(setv) ~= "function" or type(db.softCvarOriginal) ~= "table" then return end
+    for name, val in pairs(db.softCvarOriginal) do pcall(setv, name, val) end
+    db.softCvarOriginal = nil
+    state.softInteractNoted = false
+    logLine("自动交互：已恢复原来的游戏软目标设置", false)
+end
+
+local function ensureSoftInteractReady(t)
+    local getv = (C_CVar and C_CVar.GetCVar) or GetCVar
+    local setv = (C_CVar and C_CVar.SetCVar) or SetCVar
+    if type(getv) == "function" and type(setv) == "function" then
+        if type(db.softCvarOriginal) ~= "table" then
+            db.softCvarOriginal = {}
+            for _, name in ipairs({ "SoftTargetInteract", "SoftTargetInteractRange", "SoftTargetInteractArc" }) do
+                local okv, v = pcall(getv, name)
+                if okv and v ~= nil then db.softCvarOriginal[name] = tostring(v) end
+            end
+        end
+        for name, want in pairs({ SoftTargetInteract = "3", SoftTargetInteractRange = "30", SoftTargetInteractArc = "2" }) do
+            local okv, cur = pcall(getv, name)
+            if okv and tostring(cur) ~= want then pcall(setv, name, want) end
+        end
+        if not state.softInteractNoted then
+            state.softInteractNoted = true
+            logLine("自动交互：启用游戏软目标（键盘交互、30码、屏幕弧内）", true)
+        end
+    end
+    local ok, act = pcall(GetBindingAction, INTERACT_KEY)
+    if ok and type(act) == "string" then
+        if act == "" and SetBinding then
+            pcall(SetBinding, INTERACT_KEY, "INTERACTTARGET")
+            ok, act = pcall(GetBindingAction, INTERACT_KEY)
+        end
+        state.interactBindAction = ok and tostring(act or "") or nil
+        if ok and act == "INTERACTTARGET" then state.interactBindErr = nil; return true end
+    end
+    state.interactBindErr = INTERACT_KEY .. " 必须绑定到“与目标互动”（INTERACTTARGET）"
+    if not state.lastInteractBindWarn or t - state.lastInteractBindWarn > 10 then
+        state.lastInteractBindWarn = t
+        logLine("自动交互不可用：" .. state.interactBindErr, false)
+    end
+    return false
+end
+
+local function autoInteractTick(t)
+    if state.gatherActive then return end
+    if not anyObjectAuto() then restoreSoftInteractCvars(); return end
+    if combat() then return end
+    if UnitIsDeadOrGhost then local okd, dead = pcall(UnitIsDeadOrGhost, "player"); if okd and not secret(dead) and dead then return end end
+    if UnitCastingInfo or UnitChannelInfo then
+        if UnitCastingInfo then local okc, c = pcall(UnitCastingInfo, "player"); if okc and c then return end end
+        if UnitChannelInfo then local okc, c = pcall(UnitChannelInfo, "player"); if okc and c then return end end
+    end
+    if LootFrame and LootFrame.IsShown and LootFrame:IsShown() then return end
+    if QuestFrame and QuestFrame.IsShown and QuestFrame:IsShown() then return end
+    if GossipFrame and GossipFrame.IsShown and GossipFrame:IsShown() then return end
+    if MerchantFrame and MerchantFrame.IsShown and MerchantFrame:IsShown() then return end
+    if t < (state.interactCooldownUntil or 0) then return end
+    if not ensureSoftInteractReady(t) then return end
+    local st = getSoftTarget()
+    state.lastSoftTarget = st
+    if not st or not st.kind or st.kind == "loading" then return end
+    local allowed = (st.kind == "chest" and db.autoChest) or (st.kind == "quest" and db.autoQuestObj) or (st.kind == "gather" and db.autoGather)
+    if not allowed then return end
+    if UnitIsInInteractRange then
+        local okr, inr = pcall(UnitIsInInteractRange, "softinteract")
+        if okr and not secret(inr) and not inr then return end
+    end
+    state.interactSkip = state.interactSkip or {}
+    if t < (state.interactSkip[st.guid] or 0) then return end
+    state.interactSkip[st.guid] = t + 12
+    state.interactCooldownUntil = t + 1.5
+    state.interactHoldUntil = t + 1.5
+    state.interactSignalUntil = t + 0.35
+    state.interactPressGuid = st.guid
+    state.interactLast = { guid = st.guid, kind = st.kind, name = st.name, id = st.id, gotype = st.gotype, corpse = st.corpse, at = t }
+    state.interactCount = (state.interactCount or 0) + 1
+    local label = st.kind == "chest" and "开箱子" or (st.kind == "gather" and "采集" or "任务物品")
+    logLine("自动交互 → " .. label .. "：" .. tostring(st.name or "?") .. (st.gotype and (" [GO类型 " .. tostring(st.gotype) .. "]") or ""), false)
+    setStatus("自动交互 → " .. label .. "：" .. tostring(st.name or "?"))
+    showInteractSignal(true)
 end
 
 local function followTick()
@@ -492,6 +828,8 @@ local function followTick()
         end
         state.followPending = nil
     end
+    if state.gatherActive then state.followPending = nil; state.followFailureStreak = 0; return end
+    if state.interactHoldUntil and t < state.interactHoldUntil then return end
     local u = state.leaderUnit
     if not u or not UnitExists(u) or (UnitIsDeadOrGhost and UnitIsDeadOrGhost(u)) then return end
     if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return end
@@ -693,6 +1031,17 @@ end
 function showFollowSignal(on)
     if on then if followSignal then followSignal:Show() end else if followSignal then followSignal:Hide() end end
 end
+function makeInteractSignal()
+    interactSignal = CreateFrame("Frame", "ForeverQuantFollowInteractSignal", UIParent)
+    interactSignal:SetSize(14, 14); interactSignal:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 24, -108)
+    interactSignal:SetFrameStrata("TOOLTIP")
+    interactTex = interactSignal:CreateTexture(nil, "OVERLAY"); interactTex:SetAllPoints()
+    interactTex:SetColorTexture(unpack(INTERACT_SIGNAL))
+    interactSignal:Hide()
+end
+function showInteractSignal(on)
+    if on then if interactSignal then interactSignal:Show() end else if interactSignal then interactSignal:Hide() end end
+end
 
 local function makeHealButton()
     healButton = CreateFrame("Button", "ForeverQuantFollowHealButton", UIParent, "SecureActionButtonTemplate")
@@ -817,9 +1166,14 @@ local function onEvent(_, event, ...)
         end
     elseif event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
         local a1, a2 = ...
-        if a1 == "player" and type(a2) == "string" and a2:find(db.healSpell, 1, true) then
-            state.lastHealFail = now(); state.lastHealFailSpell = a2
-            setStatus("治疗未成功：" .. a2 .. "（可能距离/视野/缺血/法力）")
+        if a1 == "player" and type(a2) == "string" then
+            if a2:find(db.healSpell, 1, true) then
+                state.lastHealFail = now(); state.lastHealFailSpell = a2
+                setStatus("治疗未成功：" .. a2 .. "（可能距离/视野/缺血/法力）")
+            elseif isGatherSpellName(a2) and state.gatherActive then
+                state.gatherInterrupted = true
+                logLine("采集被打断：" .. a2, false)
+            end
         end
     elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "PLAYER_TARGET_CHANGED" or event == "UNIT_CONNECTION" or event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
         state.lastLeaderScan = 0
@@ -845,6 +1199,7 @@ end
 local function updateLoop()
     local t = now()
     if state.followSignalUntil and t >= state.followSignalUntil then showFollowSignal(false); state.followSignalUntil = nil end
+    if state.interactSignalUntil and t >= state.interactSignalUntil then showInteractSignal(false); state.interactSignalUntil = nil end
     if not combat() then
         local key = state.boundKey or HEAL_BINDING
         local okA, act = pcall(GetBindingAction, key)
@@ -864,8 +1219,17 @@ local function updateLoop()
     end
     if t - (state.lastLeaderScan or 0) > 0.5 then updateLeader() end
     syncAutoLoot(db.enabled and db.autoLoot and true or false)
-    if not db.enabled then showHealSignal(false); state.healSignalOn = false; showFollowSignal(false); state.followSignalUntil = nil; state.followPending = nil; state.followFailureStreak = 0; updateHealButton(); return end
+    if not db.enabled then
+        showHealSignal(false); state.healSignalOn = false; showFollowSignal(false); state.followSignalUntil = nil
+        showInteractSignal(false); state.interactSignalUntil = nil
+        state.followPending = nil; state.followFailureStreak = 0
+        state.gatherActive = false; state.gatherSpell = nil; state.gatherEndAt = nil; state.gatherLootWaitAt = nil; state.gatherGuid = nil
+        restoreSoftInteractCvars()
+        updateHealButton(); return
+    end
     processPending()
+    gatherTick(t)
+    autoInteractTick(t)
     followTick()
     updateHealButton()
     healTick()
@@ -891,7 +1255,8 @@ function F.WriteDiag(quiet)
         "GetTitleText", "SelectGossipOption", "SelectGossipAvailableQuest", "SelectGossipActiveQuest", "GetNumActiveQuests", "GetNumAvailableQuests",
         "GetNumLootItems", "LootSlot", "ConfirmLootSlot", "SetBindingClick", "GetBindingAction", "UnitDistanceSquared", "CheckInteractDistance", "UnitHealthPercent", "issecretvalue",
         "UnitIsConnected", "UnitDistanceSquared", "IsSpellInRange", "UnitCastingInfo", "UnitChannelInfo", "UnitHealth", "UnitHealthMax", "GetUnitSpeed", "SendChatMessage", "UnitInParty", "UnitInRaid",
-        "InCombatLockdown", "IsShiftKeyDown", "GetCVar", "SetCVar", "CastSpellByName", "CastSpellByID" }
+        "InCombatLockdown", "IsShiftKeyDown", "GetCVar", "SetCVar", "CastSpellByName", "CastSpellByID",
+        "UnitGUID", "UnitIsGameObject", "UnitIsInteractable", "UnitIsInInteractRange", "InteractUnit", "SetBinding", "UnitIsPlayer", "UnitIsDeadOrGhost" }
     d.api = {}
     for _, n in ipairs(names) do d.api[n] = type(_G[n]) end
     d.gossip = {}
@@ -903,6 +1268,7 @@ function F.WriteDiag(quiet)
     local ok3, act3 = pcall(GetBindingAction, HEAL_BINDING_ALT); d.bindingAlt = { key = HEAL_BINDING_ALT, action = ok3 and act3 or nil }
     d.bindInfo = state.bindInfo; d.bindInfoAlt = state.bindInfoAlt
     local okf, actf = pcall(GetBindingAction, FOLLOW_BINDING); d.followBinding = { key = FOLLOW_BINDING, action = okf and actf or nil }
+    local oki, acti = pcall(GetBindingAction, INTERACT_KEY); d.interactBinding = { key = INTERACT_KEY, action = oki and acti or nil }
     d.bound = state.bound; d.boundKey = state.boundKey; d.bindErr = state.bindErr
     d.leaderUnit = state.leaderUnit; d.leaderName = state.leaderName; d.leaderMode = state.leaderMode
     d.status = state.status; d.lastEvent = state.lastEvent
@@ -911,6 +1277,22 @@ function F.WriteDiag(quiet)
         pending = state.followPending ~= nil, failures = state.followFailCount, failAt = state.lastFollowFailAt,
         callbackAt = state.lastComebackCall, callbackMsg = state.lastComebackMessage, callbackErr = state.lastComebackErr }
     d.heal = { blocked = state.healBlocked, lastOk = state.lastHealOk, lastFail = state.lastHealFail, tries = state.healTryCount }
+    local probe = state.lastSoftTarget
+    if probe == nil then local okp, p = pcall(getSoftTarget); if okp then probe = p end end
+    d.softTarget = probe or false
+    d.softApi = { UnitIsGameObject = type(_G.UnitIsGameObject), UnitIsInteractable = type(_G.UnitIsInteractable),
+        UnitIsInInteractRange = type(_G.UnitIsInInteractRange), C_GameObjectInfo = type(rawget(_G, "C_GameObjectInfo")),
+        GetGameObjectInfoByID = type(rawget(_G, "C_GameObjectInfo") and C_GameObjectInfo.GetGameObjectInfoByID),
+        RequestLoadGameObjectByID = type(rawget(_G, "C_GameObjectInfo") and C_GameObjectInfo.RequestLoadGameObjectByID),
+        InteractUnit = type(_G.InteractUnit), C_PlayerInteractionManager = type(rawget(_G, "C_PlayerInteractionManager")),
+        C_TooltipInfo = type(rawget(_G, "C_TooltipInfo")), tooltipGetUnit = type(rawget(_G, "C_TooltipInfo") and C_TooltipInfo.GetUnit) }
+    d.interact = { count = state.interactCount, last = state.interactLast, bindErr = state.interactBindErr,
+        bindAction = state.interactBindAction, signalUntil = state.interactSignalUntil, holdUntil = state.interactHoldUntil,
+        cvarSoftTargetInteract = GetCVar and GetCVar("SoftTargetInteract") or nil }
+    d.gather = { active = state.gatherActive, spell = state.gatherSpell, startedAt = state.gatherStartedAt,
+        lastFinishedAt = state.lastGatherFinishedAt, start = state.lastGatherStart, startNotified = state.lastGatherStartNotified,
+        result = state.lastGatherResult, notified = state.lastGatherNotified, interrupted = state.gatherInterrupted,
+        lootSeen = state.gatherLootSeen, lastGroupSay = state.lastGroupSay, sayErr = state.lastGroupSayErr }
     for k, v in pairs(DEFAULTS) do d.settings[k] = db[k] end
     d.log = {}
     for i = math.max(1, #db.log - 39), #db.log do d.log[#d.log + 1] = db.log[i] end
@@ -932,6 +1314,9 @@ local function slash(msg)
     elseif cmd == "on" or cmd == "enable" then db.enabled = true; syncAutoLoot(db.autoLoot); logLine("命令：总开关开", true); setStatus("已启用"); F.RefreshUI()
     elseif cmd == "off" or cmd == "disable" then db.enabled = false; state.pending = nil; state.followPending = nil; state.followFailureStreak = 0; showHealSignal(false); syncAutoLoot(false); logLine("命令：总开关关", true); setStatus("已停用"); F.RefreshUI()
     elseif cmd == "follow" then if v == nil then db.autoFollow = not db.autoFollow else db.autoFollow = v end; logLine("自动恢复跟随：" .. (db.autoFollow and "开" or "关"), true); F.RefreshUI()
+    elseif cmd == "chest" then if v == nil then db.autoChest = not db.autoChest else db.autoChest = v end; logLine("自动开箱子：" .. (db.autoChest and "开" or "关"), true); F.RefreshUI()
+    elseif cmd == "questobj" or cmd == "qitem" then if v == nil then db.autoQuestObj = not db.autoQuestObj else db.autoQuestObj = v end; logLine("自动交互任务物品：" .. (db.autoQuestObj and "开" or "关"), true); F.RefreshUI()
+    elseif cmd == "gather" then if v == nil then db.autoGather = not db.autoGather else db.autoGather = v end; logLine("自动采集：" .. (db.autoGather and "开" or "关"), true); F.RefreshUI()
     elseif cmd == "quest" or cmd == "quests" then if v == nil then db.autoAccept = not db.autoAccept; db.autoTurnIn = db.autoAccept else db.autoAccept = v; db.autoTurnIn = v end; logLine("自动任务交接：" .. ((db.autoAccept or db.autoTurnIn) and "开" or "关"), true); F.RefreshUI()
     elseif cmd == "accept" then if v == nil then db.autoAccept = not db.autoAccept else db.autoAccept = v end; F.RefreshUI()
     elseif cmd == "turnin" then if v == nil then db.autoTurnIn = not db.autoTurnIn else db.autoTurnIn = v end; F.RefreshUI()
@@ -946,12 +1331,12 @@ local function slash(msg)
     elseif cmd == "leader" then db.leader = rest; if state.leaderEdit then state.leaderEdit:SetText(rest) end; state.lastLeaderScan = 0; logLine(rest == "" and "跟随对象：自动选队友" or ("跟随对象：" .. rest), true); F.RefreshUI()
     elseif cmd == "target" then F.UpdateLeader(); logLine("当前跟随对象：" .. tostring(state.leaderName) .. " (" .. tostring(state.leaderMode) .. ")", true); F.RefreshUI()
     elseif cmd == "status" then
-        F.UpdateLeader(); local msg = string.format("enabled=%s follow=%s call=%s accept=%s turnin=%s reward=%s loot=%s heal=%s(%d%%,%s) leader=%s[%s] status=%s",
-            tostring(db.enabled), tostring(db.autoFollow), tostring(db.autoCallBack), tostring(db.autoAccept), tostring(db.autoTurnIn), tostring(db.autoReward), tostring(db.autoLoot), tostring(db.autoHeal), db.healPct, db.healSpell, tostring(state.leaderName), tostring(state.leaderMode), state.status)
+        F.UpdateLeader(); local msg = string.format("enabled=%s follow=%s call=%s chest=%s questobj=%s gather=%s accept=%s turnin=%s reward=%s loot=%s heal=%s(%d%%,%s) leader=%s[%s] status=%s",
+            tostring(db.enabled), tostring(db.autoFollow), tostring(db.autoCallBack), tostring(db.autoChest), tostring(db.autoQuestObj), tostring(db.autoGather), tostring(db.autoAccept), tostring(db.autoTurnIn), tostring(db.autoReward), tostring(db.autoLoot), tostring(db.autoHeal), db.healPct, db.healSpell, tostring(state.leaderName), tostring(state.leaderMode), state.status)
         print("|cff55ccffFQ跟随|r " .. msg)
     elseif cmd == "diag" then F.WriteDiag()
     elseif cmd == "now" then followTick(); if state.lastFollowTry == now() then logLine("已发跟随请求：" .. tostring(state.followMethod or state.lastFollowErr), true) end
-    else print("ForeverQuant 智能跟随：/fqfollow · on|off · follow [on|off] · call [on|off] · quest [on|off] · accept/turnin/reward/loot/heal [on|off] · heal 65 · spell 治疗波 · leader 名字 · target · status · diag") end
+    else print("ForeverQuant 智能跟随：/fqfollow · on|off · follow [on|off] · call [on|off] · chest/questobj/gather [on|off] · quest [on|off] · accept/turnin/reward/loot/heal [on|off] · heal 65 · spell 治疗波 · leader 名字 · target · status · diag") end
 end
 
 -- ---------------------------------------------------------------------------
@@ -961,6 +1346,7 @@ local function init()
     buildUI()
     buildMinimapButton()
     makeFollowSignal()
+    makeInteractSignal()
     makeHealSignal()
     makeHealButton()
     events:SetScript("OnUpdate", function(_, elapsed)
