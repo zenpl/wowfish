@@ -17,11 +17,16 @@ local followSignal, followTex, makeFollowSignal, showFollowSignal
 local INTERACT_KEY = "SHIFT-F10"
 local INTERACT_SIGNAL = { 0.0, 0.0, 1.0, 1.0 }
 local interactSignal, interactTex, makeInteractSignal, showInteractSignal
+local CHAIN_BINDING = "SHIFT-F7"
+local CHAIN_BINDING_ALT = "SHIFT-F6"
+local CHAIN_SIGNAL = { 1.0, 1.0, 1.0, 1.0 }
+local chainSignal, chainTex, makeChainSignal, showChainSignal
 local DEFAULTS = {
     enabled = false,
     autoFollow = true, autoAccept = true, autoTurnIn = true, autoReward = true,
     autoLoot = true, autoHeal = true, autoCallBack = true,
     autoChest = true, autoQuestObj = true, autoGather = true,
+    autoChain = true, chainManaPct = 60, chainSpell = "闪电链",
     leader = "", healPct = 65, healSpell = "治疗波",
 }
 
@@ -78,13 +83,14 @@ end
 -- ---------------------------------------------------------------------------
 -- 面板
 -- ---------------------------------------------------------------------------
-local W, H = 610, 548
+local W, H = 610, 586
 local CHECK_KEYS = {
     { "autoFollow", "自动恢复跟随" }, { "autoAccept", "自动接任务" },
     { "autoTurnIn", "自动交任务" }, { "autoReward", "任务奖励自动选第一个" },
     { "autoHeal", "自动治疗队友" }, { "autoLoot", "自动拾取" },
     { "autoCallBack", "跟丢时小队呼叫" }, { "autoChest", "自动开箱子" },
     { "autoQuestObj", "自动交互任务物品" }, { "autoGather", "自动采集（脱队/报备）" },
+    { "autoChain", "蓝量够时补闪电链" },
 }
 local function makeButton(parent, text, x, y, w, h, font, onClick)
     local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
@@ -141,9 +147,9 @@ local function buildUI()
     end
 
     local lf = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    lf:SetPoint("TOPLEFT", 22, -300); lf:SetText("跟随对象（队友名，留空=优先同小队最近的队友；可点“选队友”）")
+    lf:SetPoint("TOPLEFT", 22, -338); lf:SetText("跟随对象（队友名，留空=优先同小队最近的队友；可点“选队友”）")
     local eb = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
-    eb:SetSize(330, 26); eb:SetPoint("TOPLEFT", 23, -326); eb:SetAutoFocus(false); eb:SetMaxLetters(80)
+    eb:SetSize(330, 26); eb:SetPoint("TOPLEFT", 23, -364); eb:SetAutoFocus(false); eb:SetMaxLetters(80)
     eb:SetText(db.leader)
     local function saveLeader()
         local v = trim(eb:GetText()); db.leader = v; eb:SetText(v); eb:ClearFocus()
@@ -152,14 +158,14 @@ local function buildUI()
     end
     eb:SetScript("OnEnterPressed", saveLeader); eb:SetScript("OnEscapePressed", function() eb:ClearFocus(); eb:SetText(db.leader) end)
     state.leaderEdit = eb
-    local choose = makeButton(frame, "选队友", 365, -327, 76, 24, "GameFontNormalSmall", function() F.ShowLeaderPicker() end)
-    local clear = makeButton(frame, "自动选", 447, -327, 70, 24, "GameFontNormalSmall", function() eb:SetText(""); saveLeader() end)
+    local choose = makeButton(frame, "选队友", 365, -365, 76, 24, "GameFontNormalSmall", function() F.ShowLeaderPicker() end)
+    local clear = makeButton(frame, "自动选", 447, -365, 70, 24, "GameFontNormalSmall", function() eb:SetText(""); saveLeader() end)
     local tip = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    tip:SetPoint("TOPLEFT", 524, -330); tip:SetText("任意队友")
+    tip:SetPoint("TOPLEFT", 524, -368); tip:SetText("任意队友")
 
     local healLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    healLabel:SetPoint("TOPLEFT", 22, -368)
-    local healBtn = makeButton(frame, "", 330, -357, 180, 24, "GameFontNormalSmall", function()
+    healLabel:SetPoint("TOPLEFT", 22, -406)
+    local healBtn = makeButton(frame, "", 330, -395, 180, 24, "GameFontNormalSmall", function()
         local seq = { 50, 60, 65, 70, 75, 80 }
         local nxt = seq[1]
         for _, v in ipairs(seq) do if v > db.healPct then nxt = v; break end end
@@ -167,20 +173,20 @@ local function buildUI()
     end)
     state.healBtn = healBtn; state.healLabel = healLabel
     local spellInfo = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    spellInfo:SetPoint("TOPLEFT", 22, -394); spellInfo:SetWidth(W - 44); spellInfo:SetJustifyH("LEFT")
+    spellInfo:SetPoint("TOPLEFT", 22, -432); spellInfo:SetWidth(W - 44); spellInfo:SetJustifyH("LEFT")
     spellInfo:SetText("治疗法术：" .. db.healSpell .. "（/fqfollow spell 次级治疗波 可换）。需电脑端助手在线。")
     state.spellInfo = spellInfo
 
     local statusTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    statusTitle:SetPoint("TOPLEFT", 22, -422); statusTitle:SetText("最近状态（运行反馈）")
+    statusTitle:SetPoint("TOPLEFT", 22, -460); statusTitle:SetText("最近状态（运行反馈）")
     local status = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    status:SetPoint("TOPLEFT", 22, -443); status:SetWidth(W - 44); status:SetHeight(48); status:SetJustifyH("LEFT"); status:SetJustifyV("TOP")
+    status:SetPoint("TOPLEFT", 22, -481); status:SetWidth(W - 44); status:SetHeight(48); status:SetJustifyH("LEFT"); status:SetJustifyV("TOP")
     status:SetText(state.status)
     state.statusText = status
 
-    local diag = makeButton(frame, "写诊断（重载后可读）", 22, -499, 186, 24, "GameFontNormalSmall", function() F.WriteDiag() end)
+    local diag = makeButton(frame, "写诊断（重载后可读）", 22, -537, 186, 24, "GameFontNormalSmall", function() F.WriteDiag() end)
     local foot = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    foot:SetPoint("TOPLEFT", 222, -506); foot:SetWidth(W - 240); foot:SetJustifyH("LEFT")
+    foot:SetPoint("TOPLEFT", 222, -544); foot:SetWidth(W - 240); foot:SetJustifyH("LEFT")
     foot:SetText("命令：/fqfollow on|off · status · diag · heal 65 · loot on|off · call on|off")
     F.frame = frame
 end
@@ -208,6 +214,7 @@ function F.RefreshUI()
             b.box:SetTexture(on and "Interface\\Buttons\\UI-CheckBox-Check" or nil)
             b.box:SetShown(on)
             b.label:SetTextColor(on and 0.45 or 0.55, on and 0.95 or 0.55, on and 0.55 or 0.55)
+            if key == "autoChain" then b.label:SetText(string.format("蓝≥%d%%时补闪电链", tonumber(db.chainManaPct) or 60)) end
         end
     end
     if state.healLabel then state.healLabel:SetText("自动治疗阈值（点右按钮切换）：低于 " .. tostring(db.healPct) .. "%") end
@@ -1042,6 +1049,17 @@ end
 function showInteractSignal(on)
     if on then if interactSignal then interactSignal:Show() end else if interactSignal then interactSignal:Hide() end end
 end
+function makeChainSignal()
+    chainSignal = CreateFrame("Frame", "ForeverQuantFollowChainSignal", UIParent)
+    chainSignal:SetSize(14, 14); chainSignal:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, -108)
+    chainSignal:SetFrameStrata("TOOLTIP")
+    chainTex = chainSignal:CreateTexture(nil, "OVERLAY"); chainTex:SetAllPoints()
+    chainTex:SetColorTexture(unpack(CHAIN_SIGNAL))
+    chainSignal:Hide()
+end
+function showChainSignal(on)
+    if on then if chainSignal then chainSignal:Show() end else if chainSignal then chainSignal:Hide() end end
+end
 
 local function makeHealButton()
     healButton = CreateFrame("Button", "ForeverQuantFollowHealButton", UIParent, "SecureActionButtonTemplate")
@@ -1168,6 +1186,146 @@ local function healTick()
 end
 
 -- ---------------------------------------------------------------------------
+-- 自动闪电链：只补战士正在战斗的目标；蓝量阈值由保密曲线着色，助手只看亮蓝色脉冲。
+-- ---------------------------------------------------------------------------
+local chainButton, chainIcon, chainLabel
+local function makeChainButton()
+    chainButton = CreateFrame("Button", "ForeverQuantFollowChainButton", UIParent, "SecureActionButtonTemplate")
+    chainButton:SetSize(34, 34); chainButton:SetPoint("CENTER", UIParent, "CENTER", 44, -230)
+    chainButton:SetFrameStrata("MEDIUM"); chainButton:RegisterForClicks("AnyDown")
+    chainButton:SetAttribute("type", "spell"); chainButton:SetAttribute("spell", db.chainSpell)
+    chainIcon = chainButton:CreateTexture(nil, "ARTWORK"); chainIcon:SetAllPoints(); chainIcon:SetTexture("Interface\\Icons\\Spell_Nature_ChainLightning")
+    chainLabel = chainButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); chainLabel:SetPoint("BOTTOM", 0, -15); chainLabel:SetText("闪电链")
+    chainButton:SetAlpha(0.92)
+    if chainButton.SetScript then
+        chainButton:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("智能跟随 · 安全闪电链按钮", 1, 1, 1)
+            GameTooltip:AddLine("Shift+F7；目标=当前跟随队友的目标", 0.9, 0.9, 0.9); GameTooltip:Show()
+        end)
+        chainButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    local function tryBindChain(key)
+        local before = select(2, pcall(GetBindingAction, key))
+        if before and tostring(before) ~= "" and not tostring(before):find("ForeverQuantFollowChainButton", 1, true) then
+            return false, { key = key, before = tostring(before), after = tostring(before), ret = "conflict", pcallOK = false }
+        end
+        local s, r = pcall(SetBindingClick, key, "ForeverQuantFollowChainButton", "LeftButton")
+        local ok2, act = pcall(GetBindingAction, key)
+        local after = ok2 and tostring(act or "") or ""
+        local good = s and after:find("ForeverQuantFollowChainButton", 1, true) ~= nil
+        if good and GetCurrentBindingSet and SaveBindings then pcall(SaveBindings, GetCurrentBindingSet()) end
+        return good, { key = key, before = tostring(before or ""), after = after, ret = tostring(r), pcallOK = s }
+    end
+    F.TryBindChain = tryBindChain
+    local okBind, info = tryBindChain(CHAIN_BINDING)
+    local infoAlt = nil
+    if not okBind then local ok2, i2 = tryBindChain(CHAIN_BINDING_ALT); okBind, infoAlt = ok2, i2 end
+    state.chainBound = okBind and true or false
+    state.chainBoundKey = okBind and (infoAlt and infoAlt.key or info.key) or nil
+    state.chainBindInfo = info; state.chainBindInfoAlt = infoAlt
+    state.chainBindErr = okBind and "OK" or ("bind failed: " .. tostring(info.after))
+end
+
+local function updateChainButton()
+    if not chainButton then return end
+    local want = db.enabled and db.autoChain and state.leaderUnit and UnitExists(state.leaderUnit)
+    if not combat() then
+        local targetToken = ""
+        if state.leaderUnit then targetToken = (state.leaderUnit == "target") and "targettarget" or (state.leaderUnit .. "target") end
+        if state.chainAttrUnit ~= targetToken or state.chainAttrSpell ~= db.chainSpell then
+            chainButton:SetAttribute("type", "spell"); chainButton:SetAttribute("spell", db.chainSpell)
+            chainButton:SetAttribute("unit", targetToken)
+            state.chainAttrUnit, state.chainAttrSpell = targetToken, db.chainSpell
+        end
+        local wanted = want and targetToken ~= "" and true or false
+        if state.chainButtonShown ~= wanted then chainButton:SetShown(wanted); state.chainButtonShown = wanted end
+    end
+end
+
+local function buildChainManaCurve()
+    local cu = rawget(_G, "C_CurveUtil")
+    local cc = rawget(_G, "CreateColor")
+    local en = rawget(_G, "Enum")
+    if type(cu) ~= "table" or type(cu.CreateColorCurve) ~= "function" then return nil, "缺少 C_CurveUtil.CreateColorCurve" end
+    if type(cc) ~= "function" then return nil, "缺少 CreateColor" end
+    local ok, curve = pcall(function() return cu.CreateColorCurve() end)
+    if not ok or not curve then return nil, "CreateColorCurve 失败: " .. tostring(curve) end
+    if curve.SetType then
+        local step = type(en) == "table" and type(en.LuaCurveType) == "table" and en.LuaCurveType.Step or 1
+        local okt, err = pcall(curve.SetType, curve, step)
+        if not okt then return nil, "SetType 失败: " .. tostring(err) end
+    end
+    local pct = tonumber(db.chainManaPct) or 60
+    local oka, err = pcall(function()
+        curve:AddPoint(0, cc(0.18, 0.25, 0.50, 1.0))
+        curve:AddPoint(pct / 100, cc(0.45, 0.85, 1.00, 1.0))
+    end)
+    if not oka then return nil, "AddPoint 失败: " .. tostring(err) end
+    return curve
+end
+
+local function chainTick(t)
+    local function hideChain() showChainSignal(false); state.chainMeterShown = false end
+    if not db.enabled or not db.autoChain then hideChain(); state.chainMonitorMsg = nil; return end
+    if not state.chainBound then hideChain(); return end
+    if UnitIsDeadOrGhost then local ok, d = pcall(UnitIsDeadOrGhost, "player"); if ok and not secret(d) and d then hideChain(); return end end
+    if UnitCastingInfo then local ok, c = pcall(UnitCastingInfo, "player"); if ok and c then hideChain(); return end end
+    if UnitChannelInfo then local ok, c = pcall(UnitChannelInfo, "player"); if ok and c then hideChain(); return end end
+    local u = state.leaderUnit
+    if not u or not UnitExists(u) then hideChain(); return end
+    local okud, ud = pcall(UnitIsDeadOrGhost, u)
+    if okud and not secret(ud) and ud then hideChain(); return end
+    local lt = (u == "target") and "targettarget" or (u .. "target")
+    if not lt or lt == "" or not UnitExists(lt) then hideChain(); return end
+    local oktd, td = pcall(UnitIsDeadOrGhost, lt)
+    if oktd and not secret(td) and td then hideChain(); return end
+    local oka, attackable = pcall(UnitCanAttack, "player", lt)
+    if not oka or secret(attackable) or not attackable then hideChain(); return end
+    local okc, leaderFight = pcall(UnitAffectingCombat, u)
+    if not okc or secret(leaderFight) or not leaderFight then hideChain(); return end
+    local d2 = unitDistance(lt)
+    if d2 and d2 > 30 * 30 then hideChain(); return end
+    local pulseActive = state.chainPulseUntil and t < state.chainPulseUntil
+    if not pulseActive then
+        if t < (state.nextChainAt or -1e9) then hideChain(); return end
+        state.chainPulseUntil = t + 0.6
+        state.nextChainAt = t + 6.0
+    end
+    if state.chainCurvePct ~= db.chainManaPct or not state.chainCurve then
+        local curve, err = buildChainManaCurve()
+        state.chainCurve, state.chainCurvePct, state.chainCurveErr = curve, db.chainManaPct, err
+        if not curve then
+            hideChain(); logLine("自动闪电链蓝量曲线构建失败：" .. tostring(err), false)
+            setStatus("自动闪电链不可用：" .. tostring(err)); return
+        end
+    end
+    if type(UnitPowerPercent) ~= "function" then hideChain(); state.chainBlocked = true; setStatus("自动闪电链不可用：缺少 UnitPowerPercent"); return end
+    local okp, color = pcall(UnitPowerPercent, "player", 0, false, state.chainCurve)
+    if not okp or not color or type(color.GetRGBA) ~= "function" then
+        hideChain(); state.chainBlocked = true
+        if not state.chainBlockedLogged then state.chainBlockedLogged = true; logLine("自动闪电链：未能取得保密法力颜色：" .. tostring(color), false) end
+        return
+    end
+    local okc2, r, g, b, a = pcall(color.GetRGBA, color)
+    if not okc2 or r == nil then hideChain(); state.chainBlocked = true; return end
+    local okv, verr = pcall(chainTex.SetVertexColor, chainTex, r, g, b, a)
+    if not okv then
+        hideChain(); state.chainBlocked = true
+        if not state.chainBlockedLogged then state.chainBlockedLogged = true; logLine("自动闪电链：法力颜色上屏失败：" .. tostring(verr), false) end
+        return
+    end
+    state.chainBlocked = false
+    showChainSignal(true); state.chainMeterShown = true
+    state.chainTargetToken = lt; state.chainTargetName = UnitName(lt) or "?"
+    if state.chainCurveLoggedPct ~= db.chainManaPct then
+        state.chainCurveLoggedPct = db.chainManaPct
+        logLine(string.format("自动闪电链就绪：%s，蓝量≥%d%%时亮蓝脉冲 → Shift+F7 对 %s 施放", tostring(db.chainSpell), db.chainManaPct, tostring(state.chainTargetName)), false)
+    end
+    local msg = string.format("闪电链待命：蓝≥%d%% → %s 的目标 %s", db.chainManaPct, tostring(state.leaderName), tostring(state.chainTargetName))
+    if state.chainMonitorMsg ~= msg then state.chainMonitorMsg = msg; setStatus(msg) end
+end
+
+-- ---------------------------------------------------------------------------
 -- 事件
 -- ---------------------------------------------------------------------------
 local events = CreateFrame("Frame", "ForeverQuantFollowEvents", UIParent)
@@ -1184,6 +1342,13 @@ local function onEvent(_, event, ...)
             setStatus("已施放 " .. a2 .. " → " .. tostring(state.leaderName))
             logLine("治疗成功施放：" .. a2, false)
         end
+        if a1 == "player" and type(a2) == "string" and a2:find(db.chainSpell, 1, true) then
+            state.lastChainOk = now(); state.lastChainOkSpell = a2
+            state.chainPulseUntil = now(); state.nextChainAt = now() + 6.0
+            showChainSignal(false); state.chainMeterShown = false
+            setStatus("已施放 " .. a2 .. " → " .. tostring(state.chainTargetName or "战士目标"))
+            logLine("闪电链成功施放：" .. a2 .. " → " .. tostring(state.chainTargetName or "?"), false)
+        end
     elseif event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED" then
         local a1, a2 = ...
         if a1 == "player" and type(a2) == "string" then
@@ -1195,6 +1360,12 @@ local function onEvent(_, event, ...)
             elseif isGatherSpellName(a2) and state.gatherActive then
                 state.gatherInterrupted = true
                 logLine("采集被打断：" .. a2, false)
+            elseif a2:find(db.chainSpell, 1, true) then
+                state.lastChainFail = now(); state.lastChainFailSpell = a2
+                state.chainPulseUntil = now(); state.nextChainAt = now() + 4.0
+                showChainSignal(false); state.chainMeterShown = false
+                setStatus("闪电链未成功：" .. a2 .. "（蓝量/射程/冷却）")
+                logLine("闪电链未成功施放：" .. a2, false)
             end
         end
     elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "PLAYER_TARGET_CHANGED" or event == "UNIT_CONNECTION" or event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
@@ -1238,16 +1409,32 @@ local function updateLoop()
             state.bindErr = okB and "OK" or "bind failed"
             if okB then state.bindingAction = "CLICK ForeverQuantFollowHealButton:LeftButton" end
         end
+        local ckey = state.chainBoundKey or CHAIN_BINDING
+        local okCA, actCA = pcall(GetBindingAction, ckey)
+        local caction = okCA and tostring(actCA or "") or ""
+        state.chainBindingAction = caction
+        if not caction:find("ForeverQuantFollowChainButton", 1, true) and t >= (state.chainBindRetryAt or 0) then
+            state.chainBindRetryAt = t + 1.0
+            local okCB, infoC = F.TryBindChain(CHAIN_BINDING)
+            local altInfoC = nil
+            if not okCB then local okCC, i2c = F.TryBindChain(CHAIN_BINDING_ALT); okCB, altInfoC = okCC, i2c end
+            state.chainBound = okCB and true or false
+            state.chainBoundKey = okCB and ((altInfoC and altInfoC.key) or infoC.key) or nil
+            state.chainBindInfo, state.chainBindInfoAlt = infoC, altInfoC
+            state.chainBindErr = okCB and "OK" or ("bind failed: " .. tostring(infoC.after))
+            if okCB then state.chainBindingAction = "CLICK ForeverQuantFollowChainButton:LeftButton" end
+        end
     end
     if t - (state.lastLeaderScan or 0) > 0.5 then updateLeader() end
     syncAutoLoot(db.enabled and db.autoLoot and true or false)
     if not db.enabled then
         showHealSignal(false); state.healSignalOn = false; showFollowSignal(false); state.followSignalUntil = nil
         showInteractSignal(false); state.interactSignalUntil = nil
+        showChainSignal(false); state.chainMeterShown = false; state.chainPulseUntil = nil; state.nextChainAt = nil
         state.followPending = nil; state.followFailureStreak = 0
         state.gatherActive = false; state.gatherSpell = nil; state.gatherEndAt = nil; state.gatherLootWaitAt = nil; state.gatherGuid = nil
         restoreSoftInteractCvars()
-        updateHealButton(); return
+        updateHealButton(); updateChainButton(); return
     end
     processPending()
     gatherTick(t)
@@ -1255,6 +1442,8 @@ local function updateLoop()
     followTick()
     updateHealButton()
     healTick()
+    updateChainButton()
+    chainTick(t)
 end
 
 -- ---------------------------------------------------------------------------
@@ -1313,6 +1502,16 @@ function F.WriteDiag(quiet)
     d.interact = { count = state.interactCount, last = state.interactLast, bindErr = state.interactBindErr,
         bindAction = state.interactBindAction, signalUntil = state.interactSignalUntil, holdUntil = state.interactHoldUntil,
         cvarSoftTargetInteract = GetCVar and GetCVar("SoftTargetInteract") or nil }
+    local okch, actch = pcall(GetBindingAction, state.chainBoundKey or CHAIN_BINDING)
+    d.chainBinding = { key = state.chainBoundKey or CHAIN_BINDING, action = okch and actch or nil }
+    d.chain = { bound = state.chainBound, boundKey = state.chainBoundKey, bindErr = state.chainBindErr, bindInfo = state.chainBindInfo,
+        targetToken = state.chainTargetToken, target = state.chainTargetName, pulseUntil = state.chainPulseUntil,
+        nextAt = state.nextChainAt, meterShown = state.chainMeterShown, curvePct = state.chainCurvePct,
+        curveErr = state.chainCurveErr, blocked = state.chainBlocked, blockedLogged = state.chainBlockedLogged,
+        lastOk = state.lastChainOk, lastOkSpell = state.lastChainOkSpell, lastFail = state.lastChainFail,
+        lastFailSpell = state.lastChainFailSpell, monitor = state.chainMonitorMsg }
+    d.chainApi = { UnitPower = type(_G.UnitPower), UnitPowerMax = type(_G.UnitPowerMax), UnitPowerPercent = type(_G.UnitPowerPercent),
+        UnitCanAttack = type(_G.UnitCanAttack), UnitAffectingCombat = type(_G.UnitAffectingCombat), UnitIsDeadOrGhost = type(_G.UnitIsDeadOrGhost) }
     d.gather = { active = state.gatherActive, spell = state.gatherSpell, startedAt = state.gatherStartedAt,
         lastFinishedAt = state.lastGatherFinishedAt, start = state.lastGatherStart, startNotified = state.lastGatherStartNotified,
         result = state.lastGatherResult, notified = state.lastGatherNotified, interrupted = state.gatherInterrupted,
@@ -1341,6 +1540,9 @@ local function slash(msg)
     elseif cmd == "chest" then if v == nil then db.autoChest = not db.autoChest else db.autoChest = v end; logLine("自动开箱子：" .. (db.autoChest and "开" or "关"), true); F.RefreshUI()
     elseif cmd == "questobj" or cmd == "qitem" then if v == nil then db.autoQuestObj = not db.autoQuestObj else db.autoQuestObj = v end; logLine("自动交互任务物品：" .. (db.autoQuestObj and "开" or "关"), true); F.RefreshUI()
     elseif cmd == "gather" then if v == nil then db.autoGather = not db.autoGather else db.autoGather = v end; logLine("自动采集：" .. (db.autoGather and "开" or "关"), true); F.RefreshUI()
+    elseif cmd == "chain" then if v == nil then db.autoChain = not db.autoChain else db.autoChain = v end; logLine("自动闪电链：" .. (db.autoChain and "开" or "关"), true); F.RefreshUI()
+    elseif cmd == "chainmana" then local n = tonumber(rest); if n then db.chainManaPct = math.max(5, math.min(95, math.floor(n))); logLine("闪电链蓝量阈值：" .. db.chainManaPct .. "%", true) else print("用法：/fqfollow chainmana 60") end; F.RefreshUI()
+    elseif cmd == "chainspell" then if rest ~= "" then db.chainSpell = rest; state.chainAttrSpell = nil; logLine("闪电链法术：" .. rest, true) else print("当前闪电链法术：" .. db.chainSpell) end; F.RefreshUI()
     elseif cmd == "quest" or cmd == "quests" then if v == nil then db.autoAccept = not db.autoAccept; db.autoTurnIn = db.autoAccept else db.autoAccept = v; db.autoTurnIn = v end; logLine("自动任务交接：" .. ((db.autoAccept or db.autoTurnIn) and "开" or "关"), true); F.RefreshUI()
     elseif cmd == "accept" then if v == nil then db.autoAccept = not db.autoAccept else db.autoAccept = v end; F.RefreshUI()
     elseif cmd == "turnin" then if v == nil then db.autoTurnIn = not db.autoTurnIn else db.autoTurnIn = v end; F.RefreshUI()
@@ -1355,12 +1557,12 @@ local function slash(msg)
     elseif cmd == "leader" then db.leader = rest; if state.leaderEdit then state.leaderEdit:SetText(rest) end; state.lastLeaderScan = 0; logLine(rest == "" and "跟随对象：自动选队友" or ("跟随对象：" .. rest), true); F.RefreshUI()
     elseif cmd == "target" then F.UpdateLeader(); logLine("当前跟随对象：" .. tostring(state.leaderName) .. " (" .. tostring(state.leaderMode) .. ")", true); F.RefreshUI()
     elseif cmd == "status" then
-        F.UpdateLeader(); local msg = string.format("enabled=%s follow=%s call=%s chest=%s questobj=%s gather=%s accept=%s turnin=%s reward=%s loot=%s heal=%s(%d%%,%s) leader=%s[%s] status=%s",
-            tostring(db.enabled), tostring(db.autoFollow), tostring(db.autoCallBack), tostring(db.autoChest), tostring(db.autoQuestObj), tostring(db.autoGather), tostring(db.autoAccept), tostring(db.autoTurnIn), tostring(db.autoReward), tostring(db.autoLoot), tostring(db.autoHeal), db.healPct, db.healSpell, tostring(state.leaderName), tostring(state.leaderMode), state.status)
+        F.UpdateLeader(); local msg = string.format("enabled=%s follow=%s call=%s chest=%s questobj=%s gather=%s chain=%s(mana>=%d%%,%s) accept=%s turnin=%s reward=%s loot=%s heal=%s(%d%%,%s) leader=%s[%s] status=%s",
+            tostring(db.enabled), tostring(db.autoFollow), tostring(db.autoCallBack), tostring(db.autoChest), tostring(db.autoQuestObj), tostring(db.autoGather), tostring(db.autoChain), tonumber(db.chainManaPct) or 60, tostring(db.chainSpell), tostring(db.autoAccept), tostring(db.autoTurnIn), tostring(db.autoReward), tostring(db.autoLoot), tostring(db.autoHeal), db.healPct, db.healSpell, tostring(state.leaderName), tostring(state.leaderMode), state.status)
         print("|cff55ccffFQ跟随|r " .. msg)
     elseif cmd == "diag" then F.WriteDiag()
     elseif cmd == "now" then followTick(); if state.lastFollowTry == now() then logLine("已发跟随请求：" .. tostring(state.followMethod or state.lastFollowErr), true) end
-    else print("ForeverQuant 智能跟随：/fqfollow · on|off · follow [on|off] · call [on|off] · chest/questobj/gather [on|off] · quest [on|off] · accept/turnin/reward/loot/heal [on|off] · heal 65 · spell 治疗波 · leader 名字 · target · status · diag") end
+    else print("ForeverQuant 智能跟随：/fqfollow · on|off · follow [on|off] · call [on|off] · chest/questobj/gather [on|off] · chain [on|off] · chainmana 60 · chainspell 闪电链 · quest [on|off] · accept/turnin/reward/loot/heal [on|off] · heal 65 · spell 治疗波 · leader 名字 · target · status · diag") end
 end
 
 -- ---------------------------------------------------------------------------
@@ -1373,6 +1575,8 @@ local function init()
     makeInteractSignal()
     makeHealSignal()
     makeHealButton()
+    makeChainSignal()
+    makeChainButton()
     events:SetScript("OnUpdate", function(_, elapsed)
         state.acc = (state.acc or 0) + (elapsed or 0)
         if state.acc < 0.12 then return end
