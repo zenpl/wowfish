@@ -423,7 +423,17 @@ local function followTick()
         end
     end
     state.followMethod = ok and how or "失败"
-    if ok then setStatus("恢复跟随 → " .. nm .. "（" .. how .. "）") else setStatus("恢复跟随失败：" .. tostring(state.lastFollowErr or "接口不可用")) end
+    state.followAt = t; state.followCount = (state.followCount or 0) + 1
+    if ok then
+        state.lastFollowErr = nil
+        setStatus("恢复跟随 → " .. tostring(UnitName(u)) .. "（" .. how .. "）")
+        if state.followLoggedAt == nil or t - state.followLoggedAt > 20 or state.lastFollowLoggedMethod ~= how then
+            logLine("恢复跟随 → " .. tostring(UnitName(u)) .. "（" .. how .. "）", false)
+            state.followLoggedAt, state.lastFollowLoggedMethod = t, how
+        end
+    else
+        setStatus("恢复跟随失败：" .. tostring(state.lastFollowErr or "接口不可用"))
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -659,7 +669,15 @@ local function healTick()
         local okp, r = pcall(UnitHealthPercent, u, false)
         if okp and not secret(r) and type(r) == "number" then pct = r <= 1 and r * 100 or r end
     end
-    if pct == nil then setStatus("血量是游戏保密值，暂时不能判断治疗线"); return end
+    if pct == nil then
+        if not state.healBlocked then
+            state.healBlocked = true
+            logLine("治疗判断暂停：血量是游戏保密值", false)
+            setStatus("血量是游戏保密值，暂时不能判断治疗线（自动跟随不受影响）")
+        end
+        return
+    end
+    state.healBlocked = false
     if pct > db.healPct then return end
     local inRange = true
     local rangeFn = IsSpellInRange and IsSpellInRange or (C_Spell and C_Spell.IsSpellInRange)
@@ -786,6 +804,8 @@ function F.WriteDiag(quiet)
     d.leaderUnit = state.leaderUnit; d.leaderName = state.leaderName; d.leaderMode = state.leaderMode
     d.status = state.status; d.lastEvent = state.lastEvent
     d.healSpell = db.healSpell; d.healPct = db.healPct; d.settings = {}
+    d.follow = { at = state.followAt, count = state.followCount, method = state.followMethod, err = state.lastFollowErr, target = state.leaderName }
+    d.heal = { blocked = state.healBlocked, lastOk = state.lastHealOk, lastFail = state.lastHealFail, tries = state.healTryCount }
     for k, v in pairs(DEFAULTS) do d.settings[k] = db[k] end
     d.log = {}
     for i = math.max(1, #db.log - 39), #db.log do d.log[#d.log + 1] = db.log[i] end
