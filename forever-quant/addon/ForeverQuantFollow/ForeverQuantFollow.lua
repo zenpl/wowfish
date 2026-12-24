@@ -1,7 +1,7 @@
--- ForeverQuant 智能跟随：给萨满跟战士用的独立小面板。
+-- ForeverQuant 智能跟随：给萨满跟任意队友用的独立小面板。
 -- 仅做“插件被允许做的自动化”：/follow 恢复、任务/对话选单、拾取、以及给安全施法按钮发按键请求。
 -- 治疗不让插件直接 CastSpell*：插件亮请求色块，电脑端 agent.py 看到后按一次 F13，
--- 由 SecureActionButtonTemplate 对选中战士施放治疗法术。这样保留游戏要求的硬件事件，不替代游戏保护。
+-- 对选中的任意队友治疗；保留游戏要求的硬件事件，不替代游戏保护。
 
 local ADDON, F = ...
 F = F or {}
@@ -33,6 +33,7 @@ local function initDB()
 end
 local function now() return GetTime and GetTime() or 0 end
 local function combat() return InCombatLockdown and InCombatLockdown() and true or false end
+local function secret(v) return issecretvalue ~= nil and issecretvalue(v) and true or false end
 local function shiftDown()
     if not IsShiftKeyDown then return false end
     local ok, v = pcall(IsShiftKeyDown)
@@ -72,7 +73,7 @@ local W, H = 610, 475
 local CHECK_KEYS = {
     { "autoFollow", "自动恢复跟随" }, { "autoAccept", "自动接任务" },
     { "autoTurnIn", "自动交任务" }, { "autoReward", "任务奖励自动选第一个" },
-    { "autoHeal", "自动治疗战士" }, { "autoLoot", "自动拾取" },
+    { "autoHeal", "自动治疗队友" }, { "autoLoot", "自动拾取" },
 }
 local function makeButton(parent, text, x, y, w, h, font, onClick)
     local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
@@ -98,7 +99,7 @@ local function buildUI()
     local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton"); close:SetPoint("TOPRIGHT", -1, -1)
     local sub = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     sub:SetPoint("TOPLEFT", 18, -40); sub:SetWidth(W - 36); sub:SetJustifyH("LEFT")
-    sub:SetText("跟战士：自动恢复跟随 / 面前任务交接 / 自动拾取 / 请求电脑端助手按安全键治疗。默认关闭，Shift 临时跳过。")
+    sub:SetText("跟队友：自动恢复跟随 / 面前任务交接 / 自动拾取 / 请求电脑端助手按安全键治疗。默认关闭，Shift 临时跳过。")
 
     local enable = makeButton(frame, "", 18, -66, W - 36, 34, "GameFontNormal", function()
         db.enabled = not db.enabled; setStatus(db.enabled and "已启用" or "已停用"); logLine(db.enabled and "总开关开" or "总开关关", true); F.RefreshUI()
@@ -125,20 +126,21 @@ local function buildUI()
     end
 
     local lf = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    lf:SetPoint("TOPLEFT", 22, -232); lf:SetText("跟随对象（战士名，留空=队伍里自动找最近战士）")
+    lf:SetPoint("TOPLEFT", 22, -232); lf:SetText("跟随对象（队友名，留空=优先同小队最近的队友；可点“选队友”）")
     local eb = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
     eb:SetSize(330, 26); eb:SetPoint("TOPLEFT", 23, -258); eb:SetAutoFocus(false); eb:SetMaxLetters(80)
     eb:SetText(db.leader)
     local function saveLeader()
         local v = trim(eb:GetText()); db.leader = v; eb:SetText(v); eb:ClearFocus()
         state.lastLeaderScan = 0
-        logLine(v == "" and "跟随对象改为自动找战士" or ("指定跟随对象：" .. v), true); F.RefreshUI()
+        logLine(v == "" and "跟随对象改为自动选队友" or ("指定跟随对象：" .. v), true); F.RefreshUI()
     end
     eb:SetScript("OnEnterPressed", saveLeader); eb:SetScript("OnEscapePressed", function() eb:ClearFocus(); eb:SetText(db.leader) end)
     state.leaderEdit = eb
-    local clear = makeButton(frame, "自动找", 365, -259, 76, 24, "GameFontNormalSmall", function() eb:SetText(""); saveLeader() end)
+    local choose = makeButton(frame, "选队友", 365, -259, 76, 24, "GameFontNormalSmall", function() F.ShowLeaderPicker() end)
+    local clear = makeButton(frame, "自动选", 447, -259, 70, 24, "GameFontNormalSmall", function() eb:SetText(""); saveLeader() end)
     local tip = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    tip:SetPoint("TOPLEFT", 448, -262); tip:SetText("名字留空即可")
+    tip:SetPoint("TOPLEFT", 524, -262); tip:SetText("任意队友")
 
     local healLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     healLabel:SetPoint("TOPLEFT", 22, -300)
@@ -245,7 +247,7 @@ local function buildMinimapButton()
 end
 
 -- ---------------------------------------------------------------------------
--- 目标战士与跟随
+-- 目标队友与跟随
 -- ---------------------------------------------------------------------------
 local function ownRaidSubgroup()
     if not (GetRaidRosterInfo and UnitName) then return nil end
@@ -258,7 +260,7 @@ local function ownRaidSubgroup()
 end
 
 local function candidateUnits()
-    -- 第一优先：自己所在的小队（普通队伍=同队；团队=同 subgroup）。第二：团里其他小队的战士。最后才看散人目标。
+    -- 第一优先：自己所在的小队（普通队伍=同队；团队=同 subgroup）。第二：团里其他小队的队友。最后才看散人目标。
     local out, seen = {}, {}
     local function add(u, prio, label)
         if not UnitExists or not UnitExists(u) then return end
@@ -293,8 +295,61 @@ end
 local function unitDistance(u)
     if not UnitDistanceSquared then return nil end
     local ok, d = pcall(UnitDistanceSquared, u)
-    if ok and type(d) == "number" then return d end
+    if ok and not secret(d) and type(d) == "number" then return d end
     return nil
+end
+
+function F.ShowLeaderPicker()
+    if not F.frame then return end
+    local list = candidateUnits()
+    table.sort(list, function(a, b)
+        if a.prio ~= b.prio then return a.prio < b.prio end
+        local ad, bd = unitDistance(a.unit) or 1e12, unitDistance(b.unit) or 1e12
+        if ad ~= bd then return ad < bd end
+        return tostring(UnitName(a.unit)) < tostring(UnitName(b.unit))
+    end)
+    local picker = F.leaderPicker
+    if not picker then
+        picker = CreateFrame("Frame", "ForeverQuantFollowLeaderPicker", F.frame, "BackdropTemplate")
+        picker:SetWidth(270); picker:SetPoint("TOPLEFT", F.frame, "TOPRIGHT", 6, -35)
+        picker:SetBackdrop({ bgFile = "Interface\\ChatFrame\\ChatFrameBackground", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 14, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+        picker:SetBackdropColor(0.02, 0.025, 0.03, 0.97); picker:SetFrameStrata("DIALOG")
+        local title = picker:CreateFontString(nil, "OVERLAY", "GameFontNormal"); title:SetPoint("TOPLEFT", 12, -10); title:SetText("选择要跟随的队友（同小队优先）")
+        picker.rows = {}; F.leaderPicker = picker
+    end
+    for _, b in ipairs(picker.rows) do b:Hide() end
+    local chosen = shortName(db.leader)
+    for i = 1, math.min(#list, 12) do
+        local c = list[i]; local nm = UnitName(c.unit) or "?"
+        local okc, loc = pcall(UnitClass, c.unit)
+        local text = (chosen == shortName(nm) and "✓ " or "") .. nm .. (okc and loc and ("  ·  " .. tostring(loc)) or "") .. (c.prio == 1 and "  [同小队]" or "")
+        local b = picker.rows[i]
+        if not b then
+            b = CreateFrame("Button", nil, picker, "UIPanelButtonTemplate")
+            b:SetSize(246, 24); b:SetPoint("TOPLEFT", 12, -34 - (i - 1) * 27)
+            if b.SetNormalFontObject then b:SetNormalFontObject("GameFontNormalSmall") end
+            picker.rows[i] = b
+        end
+        b:SetText(text); b:Enable(); b:Show()
+        local pickedName = nm
+        b:SetScript("OnClick", function()
+            db.leader = shortName(pickedName)
+            if state.leaderEdit then state.leaderEdit:SetText(db.leader) end
+            state.lastLeaderScan = 0
+            logLine("选择了跟随队友：" .. pickedName, true)
+            picker:Hide()
+            F.UpdateLeader()
+            F.RefreshUI()
+        end)
+    end
+    local n = math.min(#list, 12)
+    if n == 0 then
+        local b = picker.rows[1]
+        if not b then b = CreateFrame("Button", nil, picker, "UIPanelButtonTemplate"); b:SetSize(246, 24); b:SetPoint("TOPLEFT", 12, -34); picker.rows[1] = b end
+        b:SetText("当前没有可选的队友"); b:Disable(); b:Show(); n = 1
+    end
+    picker:SetHeight(44 + n * 27)
+    picker:Show()
 end
 
 local function findLeader()
@@ -310,20 +365,17 @@ local function findLeader()
     local best, bn, bmode, brank, bd
     for _, c in ipairs(units) do
         local u = c.unit
-        local _, class
-        if UnitClass then local okc, _, c = pcall(UnitClass, u); if okc then class = c end end
-        if class == "WARRIOR" then
-            local dead = UnitIsDeadOrGhost and UnitIsDeadOrGhost(u) and true or false
-            local rank = c.prio + (dead and 100 or 0)      -- 同小队活着 > 其他小队活着 > 团外目标 > 死亡，层级优先于距离
-            local d = unitDistance(u) or 1e12
-            if best == nil or rank < brank or (rank == brank and d < bd) then
-                best, bn, bd, brank = u, UnitName(u), d, rank
-                bmode = c.label .. (dead and "·已死亡" or "") .. "·自动"
-            end
+        -- 可为任意职业：不强制战士。同小队/团队优先级见 candidateUnits；手动“选队友”设置的名字最优先。
+        local dead = UnitIsDeadOrGhost and UnitIsDeadOrGhost(u) and true or false
+        local rank = c.prio + (dead and 100 or 0)
+        local d = unitDistance(u) or 1e12
+        if best == nil or rank < brank or (rank == brank and d < bd) then
+            best, bn, bd, brank = u, UnitName(u), d, rank
+            bmode = c.label .. (dead and "·已死亡" or "") .. "·自动"
         end
     end
     if best then return best, bn, bmode end
-    return nil, nil, "同队/团队/友方目标里未找到战士"
+    return nil, nil, "同队/团队/友方目标里未找到队友"
 end
 
 local function updateLeader()
@@ -597,9 +649,17 @@ local function healTick()
     if UnitCastingInfo and UnitCastingInfo("player") then return end
     if UnitChannelInfo and UnitChannelInfo("player") then return end
     if t < (state.nextHealAt or 0) then return end
-    local hp, max = UnitHealth and UnitHealth(u) or 0, UnitHealthMax and UnitHealthMax(u) or 1
-    if not hp or not max or max <= 0 then return end
-    local pct = hp / max * 100
+    local pct
+    if UnitHealth and UnitHealthMax then
+        local hp, mx = UnitHealth(u), UnitHealthMax(u)
+        if not secret(hp) and not secret(mx) and type(hp) == "number" and type(mx) == "number" and mx > 0 then pct = hp / mx * 100 end
+    end
+    if pct == nil and UnitHealthPercent then
+        -- 12.x 战斗中 UnitHealth/UnitHealthMax 会变 secret；这个只读百分比有时仍是非保密数值。
+        local okp, r = pcall(UnitHealthPercent, u, false)
+        if okp and not secret(r) and type(r) == "number" then pct = r <= 1 and r * 100 or r end
+    end
+    if pct == nil then setStatus("血量是游戏保密值，暂时不能判断治疗线"); return end
     if pct > db.healPct then return end
     local inRange = true
     local rangeFn = IsSpellInRange and IsSpellInRange or (C_Spell and C_Spell.IsSpellInRange)
@@ -697,10 +757,19 @@ end
 function F.WriteDiag(quiet)
     local d = { at = time(), player = UnitName and UnitName("player") or "" }
     if UnitClass then local okc, _, cls = pcall(UnitClass, "player"); if okc then d.class = cls end end
+    d.healthProbe = {}
+    local hu = state.leaderUnit or "player"
+    for _, fn in ipairs({ "UnitHealth", "UnitHealthMax", "UnitHealthPercent" }) do
+        local f = _G[fn]
+        if type(f) == "function" then
+            local okh, v = pcall(f, hu)
+            d.healthProbe[fn] = { ok = okh, kind = okh and type(v) or nil, secret = okh and secret(v) or nil, value = okh and not secret(v) and type(v) == "number" and string.format("%.4f", v) or nil }
+        end
+    end
     local ok, a,b,c,dv = pcall(GetBuildInfo); if ok then d.build = { a,b,c,dv } end
     local names = { "FollowUnit", "RunMacroText", "AcceptQuest", "CompleteQuest", "GetQuestReward", "GetNumQuestChoices", "IsQuestCompletable",
         "GetTitleText", "SelectGossipOption", "SelectGossipAvailableQuest", "SelectGossipActiveQuest", "GetNumActiveQuests", "GetNumAvailableQuests",
-        "GetNumLootItems", "LootSlot", "ConfirmLootSlot", "SetBindingClick", "GetBindingAction", "UnitDistanceSquared", "CheckInteractDistance",
+        "GetNumLootItems", "LootSlot", "ConfirmLootSlot", "SetBindingClick", "GetBindingAction", "UnitDistanceSquared", "CheckInteractDistance", "UnitHealthPercent", "issecretvalue",
         "UnitIsConnected", "UnitDistanceSquared", "IsSpellInRange", "UnitCastingInfo", "UnitChannelInfo", "UnitHealth", "UnitHealthMax", "GetUnitSpeed",
         "InCombatLockdown", "IsShiftKeyDown", "GetCVar", "SetCVar", "CastSpellByName", "CastSpellByID" }
     d.api = {}
@@ -748,7 +817,7 @@ local function slash(msg)
         else local n = tonumber(rest); if n then db.healPct = math.max(5, math.min(95, math.floor(n))); logLine("治疗阈值：" .. db.healPct .. "%", true) else print("用法：/fqfollow heal 65 | heal on|off") end end
         F.RefreshUI()
     elseif cmd == "spell" then if rest ~= "" then db.healSpell = rest; state.secAttrSpell = nil; logLine("治疗法术：" .. rest, true) else print("当前治疗法术：" .. db.healSpell) end; F.RefreshUI()
-    elseif cmd == "leader" then db.leader = rest; if state.leaderEdit then state.leaderEdit:SetText(rest) end; state.lastLeaderScan = 0; logLine(rest == "" and "跟随对象：自动找战士" or ("跟随对象：" .. rest), true); F.RefreshUI()
+    elseif cmd == "leader" then db.leader = rest; if state.leaderEdit then state.leaderEdit:SetText(rest) end; state.lastLeaderScan = 0; logLine(rest == "" and "跟随对象：自动选队友" or ("跟随对象：" .. rest), true); F.RefreshUI()
     elseif cmd == "target" then F.UpdateLeader(); logLine("当前跟随对象：" .. tostring(state.leaderName) .. " (" .. tostring(state.leaderMode) .. ")", true); F.RefreshUI()
     elseif cmd == "status" then
         F.UpdateLeader(); local msg = string.format("enabled=%s follow=%s accept=%s turnin=%s reward=%s loot=%s heal=%s(%d%%,%s) leader=%s[%s] status=%s",
