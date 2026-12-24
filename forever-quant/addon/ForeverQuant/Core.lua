@@ -1806,9 +1806,14 @@ VIEWS.blue.btn = MakeButton("刷新现价", 720, 100, function()
     Refresh()
 end, ROW2)
 VIEWS.blue.btn:Hide()
-local SCENE = { fish = "fish", de = "de", watch = "de", gear = "trade", recipe = "trade", ledger = "trade", tod = "trade", biz = "trade", blue = "trade", clearance = "trade", thin = "trade" }
-local lastMode = { fish = "fish", de = "de", trade = "gear" }
-local function Go(m) mode, offset = m, 0; lastMode[SCENE[m]] = m; Refresh() end
+local SCENE = { fish = "fish", gear = "trade", recipe = "trade", ledger = "trade", tod = "trade", biz = "trade", blue = "trade", clearance = "trade", thin = "trade" }
+local lastMode = { fish = "fish", trade = "gear" }
+local function Go(m)
+    if m == "de" or m == "watch" then m = "gear" end      -- 分解套利已移除；旧调用/自动测试回到倒卖套利首屏
+    mode, offset = m, 0
+    if SCENE[m] then lastMode[SCENE[m]] = m end
+    Refresh()
+end
 ForeverQuantDebugGo = Go          -- 给测试用：逐个页签刷一遍，确认打开不报错
 ForeverQuantDebugRefreshFn = function() return Refresh end       -- 给测试用：数主刷新函数引用了多少外部变量（Lua 5.1 上限 60）
 ForeverQuantDebugCalc = function(r) return VIEWS.tod.Calc(r) end
@@ -1816,9 +1821,8 @@ ForeverQuantDebugTod = VIEWS.tod
 ForeverQuantDebugBlue = VIEWS.blue      -- 给 /fq perf 计时用
 ForeverQuantDebugCols = function(view) return VIEWS[view] and VIEWS[view].cols end
 local sceneFish = MakeTab("蹲点钓鱼", 10, 88, function() Go(lastMode.fish) end, ROW1, true)
-local sceneDe = MakeTab("分解套利", 100, 90, function() Go(lastMode.de) end, ROW1, true)
-local sceneTrade = MakeTab("倒卖套利", 192, 90, function() if mode == "thin" then Go("gear") else Go(lastMode.trade) end end, ROW1, true)
-VIEWS.thin.tab = MakeTab("薄盘实验", 284, 116, function() Go("thin") end, ROW1, true)
+local sceneTrade = MakeTab("倒卖套利", 100, 90, function() if mode == "thin" then Go("gear") else Go(lastMode.trade) end end, ROW1, true)
+VIEWS.thin.tab = MakeTab("薄盘实验", 192, 116, function() Go("thin") end, ROW1, true)
 local tabGear = MakeTab("", 10, 110, function() Go("gear") end)
 -- 三页：蓝武、蓝甲（防具）、紫装（紫武+紫甲合并）。同一个页面（mode = "blue"）换名单，开关和预算共用。
 VIEWS.blue.tab = MakeTab("蓝武捡漏", 122, 104, function() ForeverQuantDB.blueKind = nil; Go("blue") end)
@@ -1860,8 +1864,6 @@ btnClear:SetScript("OnEnter", function(self)
     GameTooltip:Show()
 end)
 btnClear:SetScript("OnLeave", function() GameTooltip:Hide() end)
-local tabDe = MakeTab("", 10, 150, function() Go("de") end)
-local tabWatch = MakeTab("", 164, 150, function() Go("watch") end)
 -- 把一批新价格（{物品ID = {price, qty}}）套到监控项上并重算结论
 local function ApplyWatchPrices(found, quiet)
     for _, w in ipairs(watches) do
@@ -1898,28 +1900,6 @@ local function ApplyRecipePrices(prices)
     liveAt = time()
 end
 
-local btnWatch = MakeButton("刷新这几件的价格", 720, 150, function()
-    local items, missing = {}, 0
-    local function add(id)
-        local name = ItemInfo(id)
-        if name then items[#items + 1] = { id = id, name = name } else missing = missing + 1 end
-    end
-    local seen = {}
-    for _, w in ipairs(watches) do
-        add(w.item_id)
-        for _, y in ipairs(w.yields) do
-            if not seen[y.id] then seen[y.id] = true; add(y.id) end
-        end
-    end
-    if missing > 0 then
-        print("|cff55ccffFQ|r 有 " .. missing .. " 件物品的名称还没从服务器取到，过两秒再点一次。")
-        return
-    end
-    ForeverQuantScan.StartItems(items, function(found)
-        ApplyWatchPrices(found)
-        Refresh()
-    end)
-end)
 local btnLive = MakeButton("刷新配方价格", 720, 150, function()
     ForeverQuantScan.StartRecipes(function(prices, count)
         ApplyRecipePrices(prices)
@@ -2508,10 +2488,9 @@ function LiveAll()
         msg[#msg + 1] = string.format("绿装错标 %d 条（本金内 %d）", total, afford)
         local priceOf = {}
         for id, p in pairs(prices) do priceOf[id] = p.price end
-        msg[#msg + 1] = string.format("分解 %d 件", LiveDE(S.list or {}, priceOf))
+        -- 分解套利已移除：全量扫描不再计算/展示可分解清单。
     end
     if #recipes > 0 then ApplyRecipePrices(prices); msg[#msg + 1] = "配方价格已更新" end
-    if #watches > 0 then ApplyWatchPrices(prices, true); msg[#msg + 1] = "常分解的货已更新" end
     offset = 0
     print("|cff55ccffFQ|r 全部页签已用这次扫描更新：" .. table.concat(msg, "，") .. "。")
     if not RULE then print("|cff55ccffFQ|r 插件里还没有筛选规则，绿装和分解没法在游戏内算：在电脑上跑一次 python3 -m quant gear 后重载一次即可。") end
@@ -3039,13 +3018,10 @@ function Refresh()
     tabGear:SetText(string.format("绿装捡漏 (%d)", #gearBudget))
     tabRecipe:SetText(string.format("掉落配方 (%d)", #recipes))
     tabLedger:SetEnabled(mode ~= "ledger"); tabTod:SetEnabled(mode ~= "tod"); tabBiz:SetEnabled(mode ~= "biz"); VIEWS.clearance.tab:SetEnabled(mode ~= "clearance"); VIEWS.thin.tab:SetEnabled(mode ~= "thin"); VIEWS.blue.tab:SetEnabled(mode ~= "blue" or VIEWS.blue.Armor() or VIEWS.blue.Epic()); VIEWS.blue.tabArmor:SetEnabled(mode ~= "blue" or not VIEWS.blue.Armor()); VIEWS.blue.tabEpic:SetEnabled(mode ~= "blue" or not VIEWS.blue.Epic())
-    tabDe:SetText(string.format("今天划算的 (%d)", #deList))
-    tabWatch:SetText(string.format("我常分解的 (%d)", #watches))
-    tabGear:SetEnabled(mode ~= "gear"); tabRecipe:SetEnabled(mode ~= "recipe"); tabDe:SetEnabled(mode ~= "de")
-    tabWatch:SetEnabled(mode ~= "watch")
+    tabGear:SetEnabled(mode ~= "gear"); tabRecipe:SetEnabled(mode ~= "recipe")
     local scene = SCENE[mode]
-    sceneFish:SetEnabled(scene ~= "fish"); sceneDe:SetEnabled(scene ~= "de"); sceneTrade:SetEnabled(scene ~= "trade" or mode == "thin")
-    for b, sc in pairs({ [tabGear] = "trade", [tabRecipe] = "trade", [tabLedger] = "trade", [tabTod] = "trade", [tabBiz] = "trade", [VIEWS.clearance.tab] = "trade", [VIEWS.thin.tab] = "trade", [VIEWS.blue.tab] = "trade", [VIEWS.blue.tabArmor] = "trade", [VIEWS.blue.tabEpic] = "trade", [tabDe] = "de", [tabWatch] = "de" }) do
+    sceneFish:SetEnabled(scene ~= "fish"); sceneTrade:SetEnabled(scene ~= "trade" or mode == "thin")
+    for b, sc in pairs({ [tabGear] = "trade", [tabRecipe] = "trade", [tabLedger] = "trade", [tabTod] = "trade", [tabBiz] = "trade", [VIEWS.clearance.tab] = "trade", [VIEWS.thin.tab] = "trade", [VIEWS.blue.tab] = "trade", [VIEWS.blue.tabArmor] = "trade", [VIEWS.blue.tabEpic] = "trade" }) do
         if sc == scene then b:Show() else b:Hide() end
     end
     -- 各场景自己的开关只在自己的页签里出现
@@ -3067,7 +3043,6 @@ function Refresh()
     else
         btnSell:Hide(); btnClear:Hide()
     end
-    if mode == "watch" then btnWatch:Show() else btnWatch:Hide() end
     if mode == "gear" then
         btnAll:Hide()
     else
@@ -3568,11 +3543,6 @@ mini:SetScript("OnEnter", function(self)
     GameTooltip:AddLine("ForeverQuant", 0.33, 0.8, 1)
     GameTooltip:AddDoubleLine("绿装错标", string.format("%d 条（全部 %d）", #gearBudget, #gearAll), 1, 1, 1, 1, 0.82, 0)
     GameTooltip:AddDoubleLine("掉落配方", #recipes .. " 种", 1, 1, 1, 1, 0.82, 0)
-    GameTooltip:AddDoubleLine("今天划算的分解", #deList .. " 件", 1, 1, 1, 1, 0.82, 0)
-    for _, w in ipairs(watches) do
-        GameTooltip:AddDoubleLine("常分解 " .. w.name, string.format("%s%s|r 每件 %s", VERDICT_COLOR[w.verdict] or "", w.verdict, Money(w.profit_min)),
-            1, 1, 1, 1, 1, 1)
-    end
     if autoOn then GameTooltip:AddDoubleLine("自动扫货", liveGearAt and ("上次 " .. Age(liveGearAt)) or "已开启", 1, 1, 1, 0.25, 1, 0.25) end
     GameTooltip:AddDoubleLine("行情", liveAt and ("配方刷新于 " .. Age(liveAt)) or ("扫描于 " .. Age(data.prices_at)), 1, 1, 1, 0.7, 0.7, 0.7)
     local best = recipes[1]
@@ -3722,6 +3692,19 @@ ev:SetScript("OnEvent", function(_, event)
         ForeverQuantRestore = nil
         ForeverQuantDB = ForeverQuantDB or {}
         ForeverQuantChar.Login()
+        -- 分解套利已移除：删掉旧版本留下的一次性宏/按键，不改其它正常键位。
+        pcall(function()
+            if InCombatLockdown and InCombatLockdown() then return end
+            if DeleteMacro and GetMacroIndexByName then
+                local mi = GetMacroIndexByName("FQ分解")
+                if mi and mi > 0 then DeleteMacro(mi) end
+            end
+            if GetBindingAction and SetBinding then
+                for _, key in ipairs({ "F8", "F7", "F6", "F5", "F11", "F12", "F9" }) do
+                    if GetBindingAction(key) == "MACRO FQ分解" then pcall(SetBinding, key, nil) end
+                end
+            end
+        end)
         ForeverQuantDB.waveShow, ForeverQuantDB.waveSentAt, ForeverQuantDB.waveDoneAt = nil, nil, nil      -- 以前"点我存盘"那几步留下的标记，不用了
         ForeverQuantDB.log = ForeverQuantDB.log or {}
         for k, v in pairs(ForeverQuantDB.known or {}) do          -- 名单上出现过的货：普通的记 3 天
@@ -3778,8 +3761,8 @@ ev:SetScript("OnEvent", function(_, event)
         if ForeverQuantDB.fishGuard then SetGuard(true) end
         if ForeverQuantAction then ForeverQuantAction.Bind(); ForeverQuantAction.nextPing = GetTime() + 5 end
         for _, op in ipairs(gearAll) do ItemLink(op.item_id) end   -- 预取物品信息
-        print(string.format("|cff55ccffForeverQuant|r 已载入 绿装 %d 条、配方 %d 种、分解 %d 件（扫描于 %s）。/fq 查看，/fq help 看命令。",
-            #gearBudget, #recipes, #deList, Age(data.prices_at)))
+        print(string.format("|cff55ccffForeverQuant|r 已载入 绿装 %d 条、配方 %d 种（扫描于 %s）。/fq 查看，/fq help 看命令。",
+            #gearBudget, #recipes, Age(data.prices_at)))
     elseif frame:IsShown() then
         Refresh()
     end
@@ -3879,6 +3862,8 @@ function StopAutoDE(reason)
 end
 
 function StartAutoDE(itemId, name)
+    print("|cff55ccffFQ|r 分解套利和自动分解已按用户要求移除。")
+    do return end
     if auto then StopAutoDE("手动停止") return end
     local n = BagCount(itemId)
     if n == 0 then print("|cff55ccffFQ|r 包里没有 " .. name .. "，先去买。") return end
@@ -7986,8 +7971,6 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
         for _, h in ipairs(hs) do print(string.format("   %s  买入 %s → 目标 %s", h.name or "?", SilverText(h.cost), SilverText(h.target))) end
     elseif cmd == "fish" then
         SetFishing(not fishingOn)
-    elseif cmd == "demacro" then
-        SetupDisenchantMacro(arg)
     elseif cmd == "scan" then
         ForeverQuantScan.Start()
     elseif cmd == "stop" then
@@ -8059,8 +8042,10 @@ SlashCmdList["FOREVERQUANT"] = function(msg)
     elseif cmd == "cal" then                                -- 像素通道的颜色校准：在左上角画一张色卡（见 Scan.lua 末尾）
         ForeverQuantWire.Cal()
     elseif cmd == "help" then
-        print("|cff55ccffFQ|r /fq 打开列表 · /fq recipe 掉落配方 · /fq blue 蓝武 · /fq armor 蓝甲 · /fq de 今天划算的分解 · /fq watch 我常分解的货 · /fq demacro [物品ID] 生成分解宏 · /fq fish 开始/停止钓鱼 · /fq snipe 开关自动买入（/fq snipe auto 开关自动上架）· /fq sell 把背包里名单上的货排队上架 · /fq adopt 认领背包里未绑定的历史绿/蓝装备（按同款定价）· /fq unsell 清空 · /fq holdings 查看 · /fq scan 全量扫描（先打开拍卖行）· /fq stop 中断扫描")
-    elseif cmd == "recipe" or cmd == "watch" or cmd == "de" then
+        print("|cff55ccffFQ|r /fq 打开列表 · /fq recipe 掉落配方 · /fq blue 蓝武 · /fq armor 蓝甲 · /fq fish 开始/停止钓鱼 · /fq snipe 开关自动买入（/fq snipe auto 开关自动上架）· /fq sell 把背包里名单上的货排队上架 · /fq adopt 认领背包里未绑定的历史绿/蓝装备（按同款定价）· /fq unsell 清空 · /fq holdings 查看 · /fq scan 全量扫描（先打开拍卖行）· /fq stop 中断扫描")
+    elseif cmd == "watch" or cmd == "de" or cmd == "demacro" then
+        print("|cff55ccffFQ|r 分解套利和自动分解已按用户要求移除。")
+    elseif cmd == "recipe" then
         mode, offset = cmd, 0
         frame:Show(); Refresh()
     elseif cmd == "perf" then                               -- /fq perf [秒]：量一段时间里插件各个函数占了多少时间（查卡顿用）

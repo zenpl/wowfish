@@ -190,25 +190,103 @@ function F.RefreshUI()
     if state.statusText then state.statusText:SetText(state.status) end
 end
 
+-- 小地图按钮：不依赖新版“插件收纳菜单”，左键开面板，右键开关总闸，可沿小地图边缘拖动。
+local function buildMinimapButton()
+    if not Minimap then return end
+    local mini = CreateFrame("Button", "ForeverQuantFollowMinimapButton", Minimap)
+    mini:SetSize(31, 31); mini:SetFrameStrata("MEDIUM"); mini:SetFrameLevel(8)
+    mini:RegisterForClicks("LeftButtonUp", "RightButtonUp"); mini:RegisterForDrag("LeftButton")
+    mini:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    local ic = mini:CreateTexture(nil, "BACKGROUND")
+    ic:SetTexture("Interface\\Icons\\Spell_Nature_HealingWaveLesser")
+    ic:SetSize(20, 20); ic:SetPoint("CENTER", 0, 1); ic:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    local border = mini:CreateTexture(nil, "OVERLAY")
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    border:SetSize(53, 53); border:SetPoint("TOPLEFT")
+    local function place()
+        local angle = math.rad(tonumber(db.minimapAngle) or -50)
+        local radius = Minimap:GetWidth() / 2 + 6
+        mini:ClearAllPoints()
+        mini:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
+    end
+    place()
+    mini:SetScript("OnDragStart", function(self)
+        self:SetScript("OnUpdate", function()
+            local mx, my = Minimap:GetCenter()
+            local cx, cy = GetCursorPosition()
+            local sc = Minimap:GetEffectiveScale()
+            db.minimapAngle = math.deg(math.atan2(cy / sc - my, cx / sc - mx))
+            place()
+        end)
+    end)
+    mini:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+    mini:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then
+            db.enabled = not db.enabled
+            logLine(db.enabled and "小地图右键：总开关开" or "小地图右键：总开关关", true)
+            setStatus(db.enabled and "已启用" or "待启用：点插件小图标或输入 /fqfollow on")
+            F.RefreshUI()
+            if db.enabled then F.UpdateLeader() end
+        else
+            F.Toggle()
+        end
+    end)
+    mini:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine("ForeverQuant 智能跟随", 0.33, 0.8, 1)
+        GameTooltip:AddDoubleLine("总开关", db.enabled and "已启用" or "已停用", 1, 1, 1, db.enabled and 0.3 or 0.7, db.enabled and 1 or 0.7, db.enabled and 0.3 or 0.7)
+        GameTooltip:AddDoubleLine("跟随对象", state.leaderName ~= "" and (state.leaderName .. " · " .. state.leaderMode) or (state.leaderMode ~= "" and state.leaderMode or "尚未检测"), 1, 1, 1, 1, 0.82, 0)
+        GameTooltip:AddLine("左键：打开/关闭智能跟随面板", 0.7, 0.7, 0.7)
+        GameTooltip:AddLine("右键：开关总闸   拖动：沿小地图移动", 0.7, 0.7, 0.7)
+        GameTooltip:Show()
+    end)
+    mini:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    state.minimapButton = mini
+end
+
 -- ---------------------------------------------------------------------------
 -- 目标战士与跟随
 -- ---------------------------------------------------------------------------
+local function ownRaidSubgroup()
+    if not (GetRaidRosterInfo and UnitName) then return nil end
+    local me = shortName(UnitName("player"))
+    for i = 1, 40 do
+        local name, _, subgroup = GetRaidRosterInfo(i)
+        if name and shortName(name) == me then return subgroup end
+    end
+    return nil
+end
+
 local function candidateUnits()
+    -- 第一优先：自己所在的小队（普通队伍=同队；团队=同 subgroup）。第二：团里其他小队的战士。最后才看散人目标。
     local out, seen = {}, {}
-    local function add(u)
+    local function add(u, prio, label)
         if not UnitExists or not UnitExists(u) then return end
         if UnitIsUnit and UnitIsUnit(u, "player") then return end
         if UnitIsConnected and not UnitIsConnected(u) then return end
         local guid = UnitGUID and UnitGUID(u) or u
         if seen[guid] then return end
-        seen[guid] = true; out[#out + 1] = u
+        seen[guid] = true
+        out[#out + 1] = { unit = u, prio = prio or 2, label = label or "队友" }
     end
-    if IsInRaid and IsInRaid() then
-        for i = 1, 40 do add("raid" .. i) end
+    local inRaid = (IsInRaid and IsInRaid()) or (GetNumRaidMembers and (tonumber(GetNumRaidMembers()) or 0) > 0)
+    if inRaid then
+        local mySub = ownRaidSubgroup()
+        local n = GetNumRaidMembers and tonumber(GetNumRaidMembers()) or 40
+        for i = 1, math.max(40, n or 40) do
+            local name, _, subgroup = GetRaidRosterInfo and GetRaidRosterInfo(i) or nil
+            if name then
+                -- 界面/API 可能把个人所在的 raid 索引也列出，add() 会按 GUID 排除自己。
+                local same = mySub ~= nil and subgroup ~= nil and subgroup == mySub
+                add("raid" .. i, same and 1 or 2, same and "同小队" or "团内其他小队")
+            end
+        end
     else
-        for i = 1, 4 do add("party" .. i) end
+        for i = 1, 4 do add("party" .. i, 1, "同队") end
     end
-    if UnitExists and UnitExists("target") and UnitIsFriend and UnitIsFriend("player", "target") then add("target") end
+    if UnitExists and UnitExists("target") and UnitIsFriend and UnitIsFriend("player", "target") then
+        add("target", inRaid and 3 or (#out > 0 and 2 or 1), "友方目标")
+    end
     return out
 end
 
@@ -223,23 +301,28 @@ local function findLeader()
     local units = candidateUnits()
     local want = shortName(db.leader)
     if want ~= "" then
-        for _, u in ipairs(units) do
-            local nm = UnitName and UnitName(u) or ""
-            if shortName(nm) == want then return u, nm, "指定" end
+        for _, c in ipairs(units) do
+            local nm = UnitName and UnitName(c.unit) or ""
+            if shortName(nm) == want then return c.unit, nm, "指定 · " .. c.label end
         end
         return nil, nil, "指定的 " .. db.leader .. " 不在队伍/目标里"
     end
-    local best, bn, bd
-    for _, u in ipairs(units) do
+    local best, bn, bmode, brank, bd
+    for _, c in ipairs(units) do
+        local u = c.unit
         local _, class = UnitClass and UnitClass(u)
         if class == "WARRIOR" then
-            local d = unitDistance(u)
-            if UnitIsDeadOrGhost and UnitIsDeadOrGhost(u) then d = (d or 0) + 1e9 end
-            if best == nil or (d and (not bd or d < bd)) then best, bn, bd = u, UnitName(u), d end
+            local dead = UnitIsDeadOrGhost and UnitIsDeadOrGhost(u) and true or false
+            local rank = c.prio + (dead and 100 or 0)      -- 同小队活着 > 其他小队活着 > 团外目标 > 死亡，层级优先于距离
+            local d = unitDistance(u) or 1e12
+            if best == nil or rank < brank or (rank == brank and d < bd) then
+                best, bn, bd, brank = u, UnitName(u), d, rank
+                bmode = c.label .. (dead and "·已死亡" or "") .. "·自动"
+            end
         end
     end
-    if best then return best, bn, "自动找最近战士" end
-    return nil, nil, "队伍里未找到战士"
+    if best then return best, bn, bmode end
+    return nil, nil, "同队/团队/友方目标里未找到战士"
 end
 
 local function updateLeader()
@@ -680,6 +763,7 @@ end
 -- ---------------------------------------------------------------------------
 local function init()
     buildUI()
+    buildMinimapButton()
     makeHealSignal()
     makeHealButton()
     events:SetScript("OnUpdate", function(_, elapsed)
