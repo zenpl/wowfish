@@ -57,8 +57,8 @@ class TestWindowsSignalReader(unittest.TestCase):
 
     @staticmethod
     def screen(block=None, x=0, y=0, size=24):
-        # agent.read_screen 在 Windows 请求的是 40x130 的客户区左上角。
-        img = np.zeros((130, 40, 3), dtype=np.int16)
+        # agent.read_screen 在 Windows 请求的是 40x160 的客户区左上角（含自疗色块）。
+        img = np.zeros((160, 40, 3), dtype=np.int16)
         if block is not None:
             img[y:y + size, x:x + size] = block
         return img
@@ -69,7 +69,7 @@ class TestWindowsSignalReader(unittest.TestCase):
             return self.agent.read_screen()
 
     def test_no_signal_in_empty_frame(self):
-        self.assertEqual(self.read(self.screen()), {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "heal_low": False, "chain_ready": False, "follow": False, "interact": False})
+        self.assertEqual(self.read(self.screen()), {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "heal_low": False, "self_heal_low": False, "chain_ready": False, "follow": False, "interact": False})
 
     def test_slow_disenchant_signal_maps_to_f8(self):
         # 插件：品红，绿色通道 = 键在 DE_KEYS 里的序号 * 30；F8 是第 1 个（30）。
@@ -102,6 +102,12 @@ class TestWindowsSignalReader(unittest.TestCase):
         self.assertFalse(high["heal_low"])
         self.assertFalse(low["heal"])
         self.assertFalse(high["heal"])
+
+    def test_self_low_health_pink_block_is_separate_from_leader_heal(self):
+        out = self.read(self.screen((255, 115, 115), x=0, y=132, size=14))
+        self.assertTrue(out["self_heal_low"])
+        self.assertFalse(out["heal_low"])
+        self.assertFalse(out["chain_ready"])
 
     def test_chain_ready_requires_bright_sky_blue_mana_block(self):
         ready = self.read(self.screen((115, 217, 255), x=0, y=108, size=14))
@@ -145,7 +151,7 @@ class TestWindowsSignalReader(unittest.TestCase):
 
     def test_missing_window_returns_empty_state(self):
         with mock.patch.object(self.agent.vision, "win_rect", side_effect=RuntimeError("没找到魔兽窗口")):
-            self.assertEqual(self.agent.read_screen(), {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "heal_low": False, "chain_ready": False, "follow": False, "interact": False})
+            self.assertEqual(self.agent.read_screen(), {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "heal_low": False, "self_heal_low": False, "chain_ready": False, "follow": False, "interact": False})
 
 
 @unittest.skipUnless(IS_WIN, "Windows walker")

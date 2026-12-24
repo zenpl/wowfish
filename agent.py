@@ -31,10 +31,10 @@ log = fisher.log
 
 def read_screen():
     """读左上角一小片，返回按键请求、钓鱼/走路/跟随/治疗信号与保护状态。"""
-    out = {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "heal_low": False, "chain_ready": False, "follow": False, "interact": False}
+    out = {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "heal_low": False, "self_heal_low": False, "chain_ready": False, "follow": False, "interact": False}
     try:
         x, y, w, h = vision.win_rect()
-        img = vision.grab(x, y, 40, 170 if sys.platform == "darwin" else 130)      # macOS 窗口有标题栏，信号块靠下一点
+        img = vision.grab(x, y, 40, 200 if sys.platform == "darwin" else 160)      # 自疗色块在(0,132)，需要更高一点
     except (Exception, SystemExit):          # 游戏没开时找不到窗口，不能因此让常驻程序退出
         return out
     r, g, b = img[:, :, 0], img[:, :, 1], img[:, :, 2]
@@ -61,9 +61,10 @@ def read_screen():
         block = g[pos[0]:pos[0] + 10, pos[1]:pos[1] + 10]
         if int(block.max()) - int(block.min()) <= 6:
             out["heal"] = True
-    # 智能跟随·低血信号：插件把游戏保密血量曲线送进左上的 14x14 色块；低血=粉红。只看颜色，不读数值。
-    out["heal_low"] = vision.solid_block((r > 200) & (g > 40) & (g < 200) & (b > 40) & (b < 200)
-                                         & (r - g > 60) & (r - b > 60) & (abs(g - b) < 30)) is not None
+    # 智能跟随·低血信号：插件把游戏保密血量曲线送进两个 14x14 色块；粉红=低血。只看颜色，不读数值。
+    pink = (r > 200) & (g > 40) & (g < 200) & (b > 40) & (b < 200) & (r - g > 60) & (r - b > 60) & (abs(g - b) < 30)
+    out["heal_low"] = vision.solid_block(pink[84:98, 0:14]) is not None                 # 队友
+    out["self_heal_low"] = vision.solid_block(pink[132:146, 0:14]) is not None          # 自己
     pos = vision.solid_block((r < 12) & (g > 243) & (b > 243))                  # 智能跟随·跟随请求：青色纯块
     if pos is not None:
         block = g[pos[0]:pos[0] + 10, pos[1]:pos[1] + 10]
@@ -182,7 +183,7 @@ class Walker:
             self._send(k, True)
         self.down = want
         if cmd == 6 and self.last != 6:           # 互动键：色块每亮一次按一下
-            self.kb.tap(self.interact)
+            tap_chord(self.kb, self.interact)
         self.last = cmd
         return True
 
@@ -281,7 +282,7 @@ class Fishing:
             self.bites += 1
             self.misses = 0
             time.sleep(random.uniform(0.25, 0.75))
-            self.kb.tap(a.interact_key)
+            tap_chord(self.kb, a.interact_key)
             time.sleep(random.uniform(1.2, 2.8))
         else:
             self.misses += 1
@@ -298,6 +299,7 @@ def main():
     ap.add_argument("--cast-key", default="0", help="钓鱼技能的按键 (默认 0)")
     ap.add_argument("--interact-key", default="F10", help="'与目标互动'的按键 (默认 F10)")
     ap.add_argument("--heal-key", default="SHIFT+F9", help="安全治疗按钮的按键，必须和插件绑定一致 (默认 SHIFT+F9)")
+    ap.add_argument("--self-heal-key", default="SHIFT+F6", help="安全自疗按钮的按键，必须和插件绑定一致 (默认 SHIFT+F6)")
     ap.add_argument("--follow-key", default="SHIFT+F8", help="插件 /follow 宏的按键，必须和插件绑定一致 (默认 SHIFT+F8)")
     ap.add_argument("--follow-interact-key", default="SHIFT+F10", help="智能跟随自动交互键（与插件的 SHIFT-F10 一致）")
     ap.add_argument("--chain-key", default="SHIFT+F7", help="自动地震术安全按钮的按键，必须和插件绑定一致 (默认 SHIFT+F7)")
@@ -334,7 +336,7 @@ def main():
         log("Windows 交易端：未移植听声钓鱼，游戏里请勿开启「自动钓鱼」。")
     elif not fishing_enabled:
         log("已加 --no-fishing：忽略游戏里的钓鱼请求。")
-    de_active, de_presses, fast_total, fish_on, fish_block_said, heal_active, follow_active, interact_active, interact_total, chain_active, chain_total = False, 0, 0, False, None, False, False, False, 0, False, 0
+    de_active, de_presses, fast_total, fish_on, fish_block_said, heal_active, self_heal_active, follow_active, interact_active, interact_total, chain_active, chain_total = False, 0, 0, False, None, False, False, False, False, 0, False, 0
     try:
         while True:
             analysis.tick()
@@ -375,11 +377,24 @@ def main():
             else:
                 interact_active = False
 
+            # 自己低血优先：只有这个轮回按了自疗键，才不让队友治疗/地震术抢同一个公共冷却。
+            if scr.get("self_heal_low"):
+                if not self_heal_active:
+                    tap_chord(kb, args.self_heal_key)
+                    self_heal_active = True
+                    log(f"收到自己低血颜色信号：已按 {args.self_heal_key}（自疗安全按钮）")
+                    time.sleep(0.15)
+                    continue
+            else:
+                self_heal_active = False
+
             if scr.get("heal_low"):
                 if not heal_active:
                     tap_chord(kb, args.heal_key)
                     heal_active = True
                     log(f"收到低血颜色信号：已按 {args.heal_key}（安全施法按钮）")
+                    time.sleep(0.15)
+                    continue
             else:
                 heal_active = False
 
@@ -390,6 +405,8 @@ def main():
                     chain_total += 1
                     if chain_total == 1 or chain_total % 20 == 0:
                         log(f"收到蓝量充足信号：已按 {args.chain_key} 补地震术（第 {chain_total} 次）")
+                    time.sleep(0.15)
+                    continue
             else:
                 chain_active = False
 

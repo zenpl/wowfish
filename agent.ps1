@@ -25,9 +25,9 @@ if ($BasePy) {
     $Site = Join-Path $Root '.venv\Lib\site-packages'
     if ($env:PYTHONPATH) { $env:PYTHONPATH = "$Site;$env:PYTHONPATH" } else { $env:PYTHONPATH = $Site }
     $env:VIRTUAL_ENV = Join-Path $Root '.venv'
-    & $BasePy -u (Join-Path $Root 'agent.py') @args
+    & $BasePy -u (Join-Path $Root 'agent.py') --interact-key SHIFT+F10 @args
 } else {
     # Fallback for unusual venv layouts.
-    & (Join-Path $Root '.venv\Scripts\python.exe') -u (Join-Path $Root 'agent.py') @args
+    & (Join-Path $Root '.venv\Scripts\python.exe') -u (Join-Path $Root 'agent.py') --interact-key SHIFT+F10 @args
 }
 exit $LASTEXITCODE

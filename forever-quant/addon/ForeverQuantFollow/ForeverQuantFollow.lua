@@ -9,6 +9,8 @@ _G.ForeverQuantFollow = F
 
 local HEAL_BINDING = "SHIFT-F9"
 local HEAL_BINDING_ALT = "ALT-F9"
+local SELF_HEAL_BINDING = "SHIFT-F6"
+local SELF_HEAL_BINDING_ALT = "ALT-F8"
 local HEAL_SIGNAL = { 1.0, 1.0, 1.0, 1.0 }   -- 白色底图；实际颜色由血量保密曲线 SetVertexColor 设置
 local FOLLOW_BINDING = "SHIFT-F8"
 local FOLLOW_MACRO = "FQ跟随"
@@ -1017,6 +1019,8 @@ end
 -- ---------------------------------------------------------------------------
 local healButton, healIcon, healLabel
 local healSignal, healTex
+local selfHealButton, selfHealIcon, selfHealLabel
+local selfHealSignal, selfHealTex
 local function makeHealSignal()
     healSignal = CreateFrame("Frame", "ForeverQuantFollowHealSignal", UIParent)
     healSignal:SetSize(14, 14); healSignal:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, -84)
@@ -1024,9 +1028,18 @@ local function makeHealSignal()
     healTex = healSignal:CreateTexture(nil, "OVERLAY"); healTex:SetAllPoints()
     healTex:SetColorTexture(unpack(HEAL_SIGNAL))
     healSignal:Hide()
+    selfHealSignal = CreateFrame("Frame", "ForeverQuantFollowSelfHealSignal", UIParent)
+    selfHealSignal:SetSize(14, 14); selfHealSignal:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, -132)
+    selfHealSignal:SetFrameStrata("TOOLTIP")
+    selfHealTex = selfHealSignal:CreateTexture(nil, "OVERLAY"); selfHealTex:SetAllPoints()
+    selfHealTex:SetColorTexture(unpack(HEAL_SIGNAL))
+    selfHealSignal:Hide()
 end
 local function showHealSignal(on)
     if on then if healSignal then healSignal:Show() end else if healSignal then healSignal:Hide() end end
+end
+local function showSelfHealSignal(on)
+    if on then if selfHealSignal then selfHealSignal:Show() end else if selfHealSignal then selfHealSignal:Hide() end end
 end
 
 function makeFollowSignal()
@@ -1115,6 +1128,59 @@ local function updateHealButton()
     end
 end
 
+local function makeSelfHealButton()
+    selfHealButton = CreateFrame("Button", "ForeverQuantFollowSelfHealButton", UIParent, "SecureActionButtonTemplate")
+    selfHealButton:SetSize(34, 34); selfHealButton:SetPoint("CENTER", UIParent, "CENTER", -44, -230)
+    selfHealButton:SetFrameStrata("MEDIUM"); selfHealButton:RegisterForClicks("AnyDown")
+    selfHealButton:SetAttribute("type", "spell"); selfHealButton:SetAttribute("spell", db.healSpell)
+    selfHealButton:SetAttribute("unit", "player")
+    selfHealIcon = selfHealButton:CreateTexture(nil, "ARTWORK"); selfHealIcon:SetAllPoints(); selfHealIcon:SetTexture("Interface\\Icons\\Spell_Nature_HealingWaveLesser")
+    selfHealLabel = selfHealButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall"); selfHealLabel:SetPoint("BOTTOM", 0, -15); selfHealLabel:SetText("自疗")
+    selfHealButton:SetAlpha(0.92)
+    if selfHealButton.SetScript then
+        selfHealButton:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("智能跟随 · 安全自疗按钮", 1, 1, 1)
+            GameTooltip:AddLine("Shift+F6（自己低于治疗线时由助手按）", 0.9, 0.9, 0.9); GameTooltip:Show()
+        end)
+        selfHealButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    local function tryBindSelf(key)
+        local before = select(2, pcall(GetBindingAction, key))
+        if before and tostring(before) ~= "" and not tostring(before):find("ForeverQuantFollowSelfHealButton", 1, true) then
+            return false, { key = key, before = tostring(before), after = tostring(before), ret = "conflict", pcallOK = false }
+        end
+        local s, r = pcall(SetBindingClick, key, "ForeverQuantFollowSelfHealButton", "LeftButton")
+        local ok2, act = pcall(GetBindingAction, key)
+        local after = ok2 and tostring(act or "") or ""
+        local good = s and after:find("ForeverQuantFollowSelfHealButton", 1, true) ~= nil
+        if good and GetCurrentBindingSet and SaveBindings then pcall(SaveBindings, GetCurrentBindingSet()) end
+        return good, { key = key, before = tostring(before or ""), after = after, ret = tostring(r), pcallOK = s }
+    end
+    F.TryBindSelfHeal = tryBindSelf
+    local okBind, info = tryBindSelf(SELF_HEAL_BINDING)
+    local infoAlt = nil
+    if not okBind then local ok2, i2 = tryBindSelf(SELF_HEAL_BINDING_ALT); okBind, infoAlt = ok2, i2 end
+    state.selfBound = okBind and true or false
+    state.selfBoundKey = okBind and (infoAlt and infoAlt.key or info.key) or nil
+    state.selfBindInfo = info; state.selfBindInfoAlt = infoAlt
+    state.selfBindErr = okBind and "OK" or ("bind failed: " .. tostring(info.after))
+end
+
+local function updateSelfHealButton()
+    if not selfHealButton then return end
+    local want = db.enabled and db.autoHeal
+    if not combat() then
+        if state.selfHealAttrSpell ~= db.healSpell then
+            selfHealButton:SetAttribute("type", "spell"); selfHealButton:SetAttribute("spell", db.healSpell)
+            selfHealButton:SetAttribute("unit", "player")
+            state.selfHealAttrSpell = db.healSpell
+        end
+        if state.selfHealButtonShown ~= (want and true or false) then
+            selfHealButton:SetShown(want and true or false); state.selfHealButtonShown = want and true or false
+        end
+    end
+end
+
 local function buildHealColorCurve()
     -- 12.x 的 UnitHealthPercent 是保密值，不能比较/减法；游戏允许把它交给曲线在 C 侧着色。
     -- Step 曲线：低于阈值返回 pastel red，达到阈值返回 pastel green；助手只读屏幕颜色，不读血量。
@@ -1183,8 +1249,50 @@ local function healTick()
         state.healCurveLoggedPct = db.healPct
         logLine(string.format("自动治疗就绪：低于 %d%% 时游戏安全曲线把左上色块变红，助手据此按 Shift+F9（%s）", db.healPct, db.healSpell), false)
     end
-    local msg = string.format("自动治疗待命：%s，低于 %d%% 自动施放 %s", tostring(state.leaderName), db.healPct, db.healSpell)
+    local msg = string.format("自动治疗待命：自己或 %s 低于 %d%% 自动施放 %s", tostring(state.leaderName), db.healPct, db.healSpell)
     if state.healMonitorMsg ~= msg then state.healMonitorMsg = msg; setStatus(msg) end
+end
+
+local function selfHealTick()
+    local function hideSelfMeter() showSelfHealSignal(false); state.selfHealMeterShown = false end
+    if not db.enabled or not db.autoHeal then hideSelfMeter(); state.selfHealMonitorMsg = nil; return end
+    if not state.selfBound then
+        if not state.selfBindWarned then state.selfBindWarned = true; logLine("自疗键绑定失败：" .. tostring(state.selfBindErr or "未知"), false) end
+        hideSelfMeter(); return
+    end
+    if UnitIsDeadOrGhost then local ok, d = pcall(UnitIsDeadOrGhost, "player"); if ok and not secret(d) and d then hideSelfMeter(); return end end
+    if UnitCastingInfo then local ok, c = pcall(UnitCastingInfo, "player"); if ok and c then hideSelfMeter(); return end end
+    if UnitChannelInfo then local ok, c = pcall(UnitChannelInfo, "player"); if ok and c then hideSelfMeter(); return end end
+    local t = now()
+    if t < (state.healRetryBlockUntil or 0) then hideSelfMeter(); return end
+    if state.healCurvePct ~= db.healPct or not state.healCurve then
+        local curve, err = buildHealColorCurve()
+        state.healCurve, state.healCurvePct, state.healCurveErr = curve, db.healPct, err
+        if not curve then hideSelfMeter(); logLine("自动治疗曲线构建失败：" .. tostring(err), false); return end
+    end
+    if type(UnitHealthPercent) ~= "function" then hideSelfMeter(); state.selfHealBlocked = true; return end
+    local okh, color = pcall(UnitHealthPercent, "player", true, state.healCurve)
+    if not okh or not color or type(color.GetRGBA) ~= "function" then
+        hideSelfMeter(); state.selfHealBlocked = true
+        if not state.selfHealBlockedLogged then state.selfHealBlockedLogged = true; logLine("自动自疗：未能取得自己的保密血量颜色", false) end
+        return
+    end
+    local okc, r, g, b, a = pcall(color.GetRGBA, color)
+    if not okc or r == nil then hideSelfMeter(); state.selfHealBlocked = true; return end
+    local okv, verr = pcall(selfHealTex.SetVertexColor, selfHealTex, r, g, b, a)
+    if not okv then
+        hideSelfMeter(); state.selfHealBlocked = true
+        if not state.selfHealBlockedLogged then state.selfHealBlockedLogged = true; logLine("自动自疗：血量颜色上屏失败：" .. tostring(verr), false) end
+        return
+    end
+    state.selfHealBlocked = false
+    showSelfHealSignal(true); state.selfHealMeterShown = true
+    if state.selfHealLoggedPct ~= db.healPct then
+        state.selfHealLoggedPct = db.healPct
+        logLine(string.format("自动自疗就绪：自己低于 %d%% 时粉红色块 → 助手按 Shift+F6（%s）", db.healPct, db.healSpell), false)
+    end
+    local msg = string.format("自动治疗待命：自己或 %s 低于 %d%% 自动施放 %s", tostring(state.leaderName), db.healPct, db.healSpell)
+    if state.selfHealMonitorMsg ~= msg then state.selfHealMonitorMsg = msg; if state.healMonitorMsg ~= msg then state.healMonitorMsg = msg; setStatus(msg) end end
 end
 
 -- ---------------------------------------------------------------------------
@@ -1341,8 +1449,8 @@ local function onEvent(_, event, ...)
         local a1, a2 = ...
         if a1 == "player" and type(a2) == "string" and a2:find(db.healSpell, 1, true) then
             state.lastHealOk = now(); state.lastHealOkSpell = a2
-            setStatus("已施放 " .. a2 .. " → " .. tostring(state.leaderName))
-            logLine("治疗成功施放：" .. a2, false)
+            setStatus("已施放 " .. a2 .. "（自己或队友低血）")
+            logLine("治疗成功施放：" .. a2 .. "（自己或队友低血）", false)
         end
         if a1 == "player" and type(a2) == "string" and a2:find(db.chainSpell, 1, true) then
             state.lastChainOk = now(); state.lastChainOkSpell = a2
@@ -1426,17 +1534,33 @@ local function updateLoop()
             state.chainBindErr = okCB and "OK" or ("bind failed: " .. tostring(infoC.after))
             if okCB then state.chainBindingAction = "CLICK ForeverQuantFollowChainButton:LeftButton" end
         end
+        local skey = state.selfBoundKey or SELF_HEAL_BINDING
+        local okSA, actSA = pcall(GetBindingAction, skey)
+        local saction = okSA and tostring(actSA or "") or ""
+        state.selfBindingAction = saction
+        if not saction:find("ForeverQuantFollowSelfHealButton", 1, true) and t >= (state.selfBindRetryAt or 0) then
+            state.selfBindRetryAt = t + 1.0
+            local okSB, infoS = F.TryBindSelfHeal(SELF_HEAL_BINDING)
+            local altInfoS = nil
+            if not okSB then local okSC, i2s = F.TryBindSelfHeal(SELF_HEAL_BINDING_ALT); okSB, altInfoS = okSC, i2s end
+            state.selfBound = okSB and true or false
+            state.selfBoundKey = okSB and ((altInfoS and altInfoS.key) or infoS.key) or nil
+            state.selfBindInfo, state.selfBindInfoAlt = infoS, altInfoS
+            state.selfBindErr = okSB and "OK" or ("bind failed: " .. tostring(infoS.after))
+            if okSB then state.selfBindingAction = "CLICK ForeverQuantFollowSelfHealButton:LeftButton" end
+        end
     end
     if t - (state.lastLeaderScan or 0) > 0.5 then updateLeader() end
     syncAutoLoot(db.enabled and db.autoLoot and true or false)
     if not db.enabled then
-        showHealSignal(false); state.healSignalOn = false; showFollowSignal(false); state.followSignalUntil = nil
+        showHealSignal(false); state.healSignalOn = false; showSelfHealSignal(false); state.selfHealMeterShown = false
+        showFollowSignal(false); state.followSignalUntil = nil
         showInteractSignal(false); state.interactSignalUntil = nil
         showChainSignal(false); state.chainMeterShown = false; state.chainPulseUntil = nil; state.nextChainAt = nil
         state.followPending = nil; state.followFailureStreak = 0
         state.gatherActive = false; state.gatherSpell = nil; state.gatherEndAt = nil; state.gatherLootWaitAt = nil; state.gatherGuid = nil
         restoreSoftInteractCvars()
-        updateHealButton(); updateChainButton(); return
+        updateHealButton(); updateSelfHealButton(); updateChainButton(); return
     end
     processPending()
     gatherTick(t)
@@ -1444,6 +1568,8 @@ local function updateLoop()
     followTick()
     updateHealButton()
     healTick()
+    updateSelfHealButton()
+    selfHealTick()
     updateChainButton()
     chainTick(t)
 end
@@ -1480,6 +1606,10 @@ function F.WriteDiag(quiet)
     local ok2, act = pcall(GetBindingAction, HEAL_BINDING); d.binding = { key = HEAL_BINDING, action = ok2 and act or nil }
     local ok3, act3 = pcall(GetBindingAction, HEAL_BINDING_ALT); d.bindingAlt = { key = HEAL_BINDING_ALT, action = ok3 and act3 or nil }
     d.bindInfo = state.bindInfo; d.bindInfoAlt = state.bindInfoAlt
+    local oks, acts = pcall(GetBindingAction, state.selfBoundKey or SELF_HEAL_BINDING)
+    d.selfHealBinding = { key = state.selfBoundKey or SELF_HEAL_BINDING, action = oks and acts or nil }
+    d.selfBound = state.selfBound; d.selfBoundKey = state.selfBoundKey; d.selfBindErr = state.selfBindErr
+    d.selfBindInfo = state.selfBindInfo; d.selfBindInfoAlt = state.selfBindInfoAlt
     local okf, actf = pcall(GetBindingAction, FOLLOW_BINDING); d.followBinding = { key = FOLLOW_BINDING, action = okf and actf or nil }
     local oki, acti = pcall(GetBindingAction, INTERACT_KEY); d.interactBinding = { key = INTERACT_KEY, action = oki and acti or nil }
     d.bound = state.bound; d.boundKey = state.boundKey; d.bindErr = state.bindErr
@@ -1492,6 +1622,8 @@ function F.WriteDiag(quiet)
     d.heal = { blocked = state.healBlocked, blockedLogged = state.healBlockedLogged, meterShown = state.healMeterShown,
         curvePct = state.healCurvePct, curveErr = state.healCurveErr, retryBlockUntil = state.healRetryBlockUntil,
         lastOk = state.lastHealOk, lastFail = state.lastHealFail, tries = state.healTryCount, monitor = state.healMonitorMsg }
+    d.selfHeal = { blocked = state.selfHealBlocked, blockedLogged = state.selfHealBlockedLogged,
+        meterShown = state.selfHealMeterShown, loggedPct = state.selfHealLoggedPct, monitor = state.selfHealMonitorMsg }
     local probe = state.lastSoftTarget
     if probe == nil then local okp, p = pcall(getSoftTarget); if okp then probe = p end end
     d.softTarget = probe or false
@@ -1577,6 +1709,7 @@ local function init()
     makeInteractSignal()
     makeHealSignal()
     makeHealButton()
+    makeSelfHealButton()
     makeChainSignal()
     makeChainButton()
     events:SetScript("OnUpdate", function(_, elapsed)

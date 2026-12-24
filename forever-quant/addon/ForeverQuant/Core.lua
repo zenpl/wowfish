@@ -6832,7 +6832,10 @@ ledgerFrame:SetScript("OnUpdate", function()
             Ledger.askOwnedAt = Ledger.askOwnedAt or (GetTime() + 600)
         end
     end
-    if Ledger.mailAt and GetTime() >= Ledger.mailAt then
+    -- 只有信箱真的打开才读信对账。MAIL_INBOX_UPDATE 在关着信箱时也会因拍卖邮件到达/到期触发，
+    -- 以前这时也同步扫完全部缓存邮件，91 封时在战斗/扫货途中冻住主线程约 2.3 秒。
+    -- 关箱时保留 mailAt，等信箱打开后下一帧再做；不收信时不要让邮件账本阻塞交易。
+    if Ledger.mailAt and GetTime() >= Ledger.mailAt and MailFrame and MailFrame:IsShown() then
         Ledger.mailAt = nil
         pcall(Ledger.MailScan)
         Ledger.quiet = nil
