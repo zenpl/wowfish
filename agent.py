@@ -283,7 +283,7 @@ def main():
     ap.add_argument("--cast-key", default="0", help="钓鱼技能的按键 (默认 0)")
     ap.add_argument("--interact-key", default="F10", help="'与目标互动'的按键 (默认 F10)")
     ap.add_argument("--heal-key", default="F13", help="安全治疗按钮的按键，必须和插件绑定一致 (默认 F13)")
-    ap.add_argument("--follow-key", default="F14", help="插件 /follow 宏的按键，必须和插件绑定一致 (默认 F14)")
+    ap.add_argument("--follow-key", default="SHIFT+F8", help="插件 /follow 宏的按键，必须和插件绑定一致 (默认 SHIFT+F8)")
     ap.add_argument("--de-interval", type=float, default=4.6, help="自动分解两次按键的平均间隔秒数 (默认 4.6)")
     ap.add_argument("--no-analysis", action="store_true", help="不启动行情分析")
     ap.add_argument("--no-fishing", action="store_true", help="不处理钓鱼信号（Windows 默认）")
@@ -338,10 +338,10 @@ def main():
                 time.sleep(0.02)
                 continue
 
-            # 0.4) 智能跟随的跟随请求：按 F14 执行插件生成的 /follow 宏（插件直调 FollowUnit 会被客户端拦）
+            # 0.4) 智能跟随的跟随请求：按 follow_key（默认 Shift+F8）执行插件生成的 /follow 宏（直调 FollowUnit 被拦）
             if scr.get("follow"):
                 if not follow_active:
-                    kb.tap(args.follow_key)
+                    tap_chord(kb, args.follow_key)
                     follow_active = True
                     log(f"收到智能跟随请求：已按 {args.follow_key}（/follow 宏）")
                 t0 = time.time()

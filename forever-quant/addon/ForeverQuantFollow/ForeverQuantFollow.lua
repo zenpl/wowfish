@@ -10,9 +10,10 @@ _G.ForeverQuantFollow = F
 local HEAL_BINDING = "F13"
 local HEAL_BINDING_ALT = "F15"
 local HEAL_SIGNAL = { 1.0, 0.82, 0.0, 1.0 }
-local FOLLOW_BINDING = "F14"
+local FOLLOW_BINDING = "SHIFT-F8"
 local FOLLOW_MACRO = "FQ跟随"
 local FOLLOW_SIGNAL = { 0.0, 1.0, 1.0, 1.0 }
+local followSignal, followTex, makeFollowSignal, showFollowSignal
 local DEFAULTS = {
     enabled = false,
     autoFollow = true, autoAccept = true, autoTurnIn = true, autoReward = true,
@@ -399,8 +400,17 @@ local function ensureFollowMacro(name)
     if idx and idx > 0 then ok = pcall(EditMacro, idx, FOLLOW_MACRO, nil, body)
     else ok = pcall(CreateMacro, FOLLOW_MACRO, "Ability_Tracking", body) end
     if not ok then state.lastFollowErr = "宏创建/修改失败"; return false end
-    local okb = pcall(SetBindingMacro, FOLLOW_BINDING, FOLLOW_MACRO)
-    if not okb then state.lastFollowErr = "F14 绑定宏失败"; return false end
+    local okb, bindAct = pcall(GetBindingAction, FOLLOW_BINDING)
+    local before = okb and tostring(bindAct or "") or ""
+    if before ~= "" and not before:find(FOLLOW_MACRO, 1, true) then
+        state.lastFollowErr = FOLLOW_BINDING .. " 已被占用：" .. before; return false
+    end
+    local okS = pcall(SetBindingMacro, FOLLOW_BINDING, FOLLOW_MACRO)
+    if not okS then state.lastFollowErr = FOLLOW_BINDING .. " 绑定宏失败"; return false end
+    local okc, act = pcall(GetBindingAction, FOLLOW_BINDING)
+    if not okc or type(act) ~= "string" or not act:find(FOLLOW_MACRO, 1, true) then
+        state.lastFollowErr = FOLLOW_BINDING .. " 绑定校验失败：" .. tostring(act); return false
+    end
     state.followMacroFor, state.followMacroReady = name, true
     state.followMacroBody = body
     return true
@@ -432,7 +442,7 @@ local function followTick()
     state.lastFollowTry = t
     local nm = state.leaderName ~= "" and state.leaderName or (UnitName(u) or "")
     local ok, err = ensureFollowMacro(nm)
-    local how = "F14宏"
+    local how = "ShiftF8宏"
     if not ok then state.lastFollowErr = tostring(err or state.lastFollowErr or "宏准备失败") end
     state.followMethod = ok and how or "失败"
     state.followAt = t; state.followCount = (state.followCount or 0) + 1
@@ -440,9 +450,9 @@ local function followTick()
         state.lastFollowErr = nil
         state.followSignalUntil = t + 0.55
         showFollowSignal(true)
-        setStatus("跟随请求 → " .. tostring(nm) .. "（请电脑端助手按 F14；插件直调被客户端阻止）")
+        setStatus("跟随请求 → " .. tostring(nm) .. "（请电脑端助手按 Shift+F8；插件直调被客户端阻止）")
         if state.followLoggedAt == nil or t - state.followLoggedAt > 20 or state.lastFollowLoggedMethod ~= how then
-            logLine("跟随请求 → " .. tostring(nm) .. "（宏 /follow，外部 F14）", false)
+            logLine("跟随请求 → " .. tostring(nm) .. "（宏 /follow，外部 Shift+F8）", false)
             state.followLoggedAt, state.lastFollowLoggedMethod = t, how
         end
     else
@@ -595,7 +605,6 @@ end
 -- ---------------------------------------------------------------------------
 local healButton, healIcon, healLabel
 local healSignal, healTex
-local followSignal, followTex
 local function makeHealSignal()
     healSignal = CreateFrame("Frame", "ForeverQuantFollowHealSignal", UIParent)
     healSignal:SetSize(14, 14); healSignal:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, -84)
@@ -608,7 +617,7 @@ local function showHealSignal(on)
     if on then if healSignal then healSignal:Show() end else if healSignal then healSignal:Hide() end end
 end
 
-local function makeFollowSignal()
+function makeFollowSignal()
     followSignal = CreateFrame("Frame", "ForeverQuantFollowFollowSignal", UIParent)
     followSignal:SetSize(14, 14); followSignal:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 24, -84)
     followSignal:SetFrameStrata("TOOLTIP")
@@ -616,7 +625,7 @@ local function makeFollowSignal()
     followTex:SetColorTexture(unpack(FOLLOW_SIGNAL))
     followSignal:Hide()
 end
-local function showFollowSignal(on)
+function showFollowSignal(on)
     if on then if followSignal then followSignal:Show() end else if followSignal then followSignal:Hide() end end
 end
 
@@ -828,6 +837,7 @@ function F.WriteDiag(quiet)
     local ok2, act = pcall(GetBindingAction, HEAL_BINDING); d.binding = { key = HEAL_BINDING, action = ok2 and act or nil }
     local ok3, act3 = pcall(GetBindingAction, HEAL_BINDING_ALT); d.bindingAlt = { key = HEAL_BINDING_ALT, action = ok3 and act3 or nil }
     d.bindInfo = state.bindInfo; d.bindInfoAlt = state.bindInfoAlt
+    local okf, actf = pcall(GetBindingAction, FOLLOW_BINDING); d.followBinding = { key = FOLLOW_BINDING, action = okf and actf or nil }
     d.bound = state.bound; d.boundKey = state.boundKey; d.bindErr = state.bindErr
     d.leaderUnit = state.leaderUnit; d.leaderName = state.leaderName; d.leaderMode = state.leaderMode
     d.status = state.status; d.lastEvent = state.lastEvent
