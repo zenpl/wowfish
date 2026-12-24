@@ -30,8 +30,8 @@ log = fisher.log
 
 
 def read_screen():
-    """读左上角一小片，返回按键请求、钓鱼/走路/治疗信号与保护状态。"""
-    out = {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False}
+    """读左上角一小片，返回按键请求、钓鱼/走路/跟随/治疗信号与保护状态。"""
+    out = {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "follow": False}
     try:
         x, y, w, h = vision.win_rect()
         img = vision.grab(x, y, 40, 170 if sys.platform == "darwin" else 130)      # macOS 窗口有标题栏，信号块靠下一点
@@ -61,6 +61,11 @@ def read_screen():
         block = g[pos[0]:pos[0] + 10, pos[1]:pos[1] + 10]
         if int(block.max()) - int(block.min()) <= 6:
             out["heal"] = True
+    pos = vision.solid_block((r < 12) & (g > 243) & (b > 243))                  # 智能跟随·跟随请求：青色纯块
+    if pos is not None:
+        block = g[pos[0]:pos[0] + 10, pos[1]:pos[1] + 10]
+        if int(block.max()) - int(block.min()) <= 6:
+            out["follow"] = True
     for name, m in (("ok", (g > 243) & (r < 12) & (b < 12)), ("full", (r > 243) & (g < 12) & (b < 12)),
                     ("dead", (r > 243) & (g > 116) & (g < 140) & (b < 12))):
         if vision.solid_block(m) is not None:
@@ -278,6 +283,7 @@ def main():
     ap.add_argument("--cast-key", default="0", help="钓鱼技能的按键 (默认 0)")
     ap.add_argument("--interact-key", default="F10", help="'与目标互动'的按键 (默认 F10)")
     ap.add_argument("--heal-key", default="F13", help="安全治疗按钮的按键，必须和插件绑定一致 (默认 F13)")
+    ap.add_argument("--follow-key", default="F14", help="插件 /follow 宏的按键，必须和插件绑定一致 (默认 F14)")
     ap.add_argument("--de-interval", type=float, default=4.6, help="自动分解两次按键的平均间隔秒数 (默认 4.6)")
     ap.add_argument("--no-analysis", action="store_true", help="不启动行情分析")
     ap.add_argument("--no-fishing", action="store_true", help="不处理钓鱼信号（Windows 默认）")
@@ -311,7 +317,7 @@ def main():
         log("Windows 交易端：未移植听声钓鱼，游戏里请勿开启「自动钓鱼」。")
     elif not fishing_enabled:
         log("已加 --no-fishing：忽略游戏里的钓鱼请求。")
-    de_active, de_presses, fast_total, fish_on, fish_block_said, heal_active = False, 0, 0, False, None, False
+    de_active, de_presses, fast_total, fish_on, fish_block_said, heal_active, follow_active = False, 0, 0, False, None, False, False
     try:
         while True:
             analysis.tick()
@@ -331,6 +337,20 @@ def main():
             if walker.apply(scr["walk"]):
                 time.sleep(0.02)
                 continue
+
+            # 0.4) 智能跟随的跟随请求：按 F14 执行插件生成的 /follow 宏（插件直调 FollowUnit 会被客户端拦）
+            if scr.get("follow"):
+                if not follow_active:
+                    kb.tap(args.follow_key)
+                    follow_active = True
+                    log(f"收到智能跟随请求：已按 {args.follow_key}（/follow 宏）")
+                t0 = time.time()
+                while time.time() - t0 < 2.0:
+                    if not read_screen().get("follow"):
+                        break
+                    time.sleep(0.03)
+                continue
+            follow_active = False
 
             # 0.5) 智能跟随的治疗请求：只按一次安全按钮；请求块消失才允许下一次
             if scr.get("heal"):

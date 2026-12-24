@@ -8,8 +8,11 @@ F = F or {}
 _G.ForeverQuantFollow = F
 
 local HEAL_BINDING = "F13"
-local HEAL_BINDING_ALT = "F14"
+local HEAL_BINDING_ALT = "F15"
 local HEAL_SIGNAL = { 1.0, 0.82, 0.0, 1.0 }
+local FOLLOW_BINDING = "F14"
+local FOLLOW_MACRO = "FQ跟随"
+local FOLLOW_SIGNAL = { 0.0, 1.0, 1.0, 1.0 }
 local DEFAULTS = {
     enabled = false,
     autoFollow = true, autoAccept = true, autoTurnIn = true, autoReward = true,
@@ -29,6 +32,7 @@ local function initDB()
     db.healPct = math.max(5, math.min(95, math.floor(db.healPct)))
     if type(db.healSpell) ~= "string" or db.healSpell == "" then db.healSpell = "治疗波" end
     if type(db.log) ~= "table" then db.log = {} end
+    db.enabled = false        -- 总闸绝不从存档自动恢复：每次登录/重载默认关闭，必须手动打开
     return db
 end
 local function now() return GetTime and GetTime() or 0 end
@@ -386,6 +390,22 @@ local function updateLeader()
 end
 F.UpdateLeader = function() state.lastLeaderScan = 0; return updateLeader() end
 
+local function ensureFollowMacro(name)
+    if combat() or type(name) ~= "string" or name == "" then return false, "战斗中或没有名字" end
+    if state.followMacroFor == name and state.followMacroReady then return true end
+    local body = "/follow " .. name
+    local ok
+    local idx = GetMacroIndexByName and GetMacroIndexByName(FOLLOW_MACRO) or 0
+    if idx and idx > 0 then ok = pcall(EditMacro, idx, FOLLOW_MACRO, nil, body)
+    else ok = pcall(CreateMacro, FOLLOW_MACRO, "Ability_Tracking", body) end
+    if not ok then state.lastFollowErr = "宏创建/修改失败"; return false end
+    local okb = pcall(SetBindingMacro, FOLLOW_BINDING, FOLLOW_MACRO)
+    if not okb then state.lastFollowErr = "F14 绑定宏失败"; return false end
+    state.followMacroFor, state.followMacroReady = name, true
+    state.followMacroBody = body
+    return true
+end
+
 local function followTick()
     if not db.enabled or not db.autoFollow or combat() then return end
     local u = state.leaderUnit
@@ -410,25 +430,19 @@ local function followTick()
     local t = now()
     if t - (state.lastFollowTry or 0) < 3.0 then return end
     state.lastFollowTry = t
-    local ok = false; local how
-    if FollowUnit then
-        local s, err = pcall(FollowUnit, u)
-        if s then ok, how = true, "FollowUnit" else state.lastFollowErr = tostring(err) end
-    end
-    if not ok and RunMacroText and UnitName then
-        local nm = UnitName(u)
-        if nm and nm ~= "" then
-            local s, err = pcall(RunMacroText, "/follow " .. nm)
-            if s then ok, how = true, "RunMacroText" else state.lastFollowErr = tostring(err) end
-        end
-    end
+    local nm = state.leaderName ~= "" and state.leaderName or (UnitName(u) or "")
+    local ok, err = ensureFollowMacro(nm)
+    local how = "F14宏"
+    if not ok then state.lastFollowErr = tostring(err or state.lastFollowErr or "宏准备失败") end
     state.followMethod = ok and how or "失败"
     state.followAt = t; state.followCount = (state.followCount or 0) + 1
     if ok then
         state.lastFollowErr = nil
-        setStatus("恢复跟随 → " .. tostring(UnitName(u)) .. "（" .. how .. "）")
+        state.followSignalUntil = t + 0.55
+        showFollowSignal(true)
+        setStatus("跟随请求 → " .. tostring(nm) .. "（请电脑端助手按 F14；插件直调被客户端阻止）")
         if state.followLoggedAt == nil or t - state.followLoggedAt > 20 or state.lastFollowLoggedMethod ~= how then
-            logLine("恢复跟随 → " .. tostring(UnitName(u)) .. "（" .. how .. "）", false)
+            logLine("跟随请求 → " .. tostring(nm) .. "（宏 /follow，外部 F14）", false)
             state.followLoggedAt, state.lastFollowLoggedMethod = t, how
         end
     else
@@ -581,6 +595,7 @@ end
 -- ---------------------------------------------------------------------------
 local healButton, healIcon, healLabel
 local healSignal, healTex
+local followSignal, followTex
 local function makeHealSignal()
     healSignal = CreateFrame("Frame", "ForeverQuantFollowHealSignal", UIParent)
     healSignal:SetSize(14, 14); healSignal:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 0, -84)
@@ -591,6 +606,18 @@ local function makeHealSignal()
 end
 local function showHealSignal(on)
     if on then if healSignal then healSignal:Show() end else if healSignal then healSignal:Hide() end end
+end
+
+local function makeFollowSignal()
+    followSignal = CreateFrame("Frame", "ForeverQuantFollowFollowSignal", UIParent)
+    followSignal:SetSize(14, 14); followSignal:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 24, -84)
+    followSignal:SetFrameStrata("TOOLTIP")
+    followTex = followSignal:CreateTexture(nil, "OVERLAY"); followTex:SetAllPoints()
+    followTex:SetColorTexture(unpack(FOLLOW_SIGNAL))
+    followSignal:Hide()
+end
+local function showFollowSignal(on)
+    if on then if followSignal then followSignal:Show() end else if followSignal then followSignal:Hide() end end
 end
 
 local function makeHealButton()
@@ -743,6 +770,7 @@ end
 
 local function updateLoop()
     local t = now()
+    if state.followSignalUntil and t >= state.followSignalUntil then showFollowSignal(false); state.followSignalUntil = nil end
     if not combat() then
         local key = state.boundKey or HEAL_BINDING
         local okA, act = pcall(GetBindingAction, key)
@@ -762,7 +790,7 @@ local function updateLoop()
     end
     if t - (state.lastLeaderScan or 0) > 0.5 then updateLeader() end
     syncAutoLoot(db.enabled and db.autoLoot and true or false)
-    if not db.enabled then showHealSignal(false); state.healSignalOn = false; updateHealButton(); return end
+    if not db.enabled then showHealSignal(false); state.healSignalOn = false; showFollowSignal(false); state.followSignalUntil = nil; updateHealButton(); return end
     processPending()
     followTick()
     updateHealButton()
@@ -854,6 +882,7 @@ end
 local function init()
     buildUI()
     buildMinimapButton()
+    makeFollowSignal()
     makeHealSignal()
     makeHealButton()
     events:SetScript("OnUpdate", function(_, elapsed)
