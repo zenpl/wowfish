@@ -1,15 +1,15 @@
 -- ForeverQuant 智能跟随：给萨满跟任意队友用的独立小面板。
 -- 仅做“插件被允许做的自动化”：/follow 恢复、任务/对话选单、拾取、以及给安全施法按钮发按键请求。
--- 治疗不让插件直接 CastSpell*：插件亮请求色块，电脑端 agent.py 看到后按一次 F13，
+-- 治疗不让插件直接 CastSpell*：插件把保密血量曲线画成色块，电脑端 agent.py 看到粉红后按一次 SHIFT+F9，
 -- 对选中的任意队友治疗；保留游戏要求的硬件事件，不替代游戏保护。
 
 local ADDON, F = ...
 F = F or {}
 _G.ForeverQuantFollow = F
 
-local HEAL_BINDING = "F13"
-local HEAL_BINDING_ALT = "F15"
-local HEAL_SIGNAL = { 1.0, 0.82, 0.0, 1.0 }
+local HEAL_BINDING = "SHIFT-F9"
+local HEAL_BINDING_ALT = "ALT-F9"
+local HEAL_SIGNAL = { 1.0, 1.0, 1.0, 1.0 }   -- 白色底图；实际颜色由血量保密曲线 SetVertexColor 设置
 local FOLLOW_BINDING = "SHIFT-F8"
 local FOLLOW_MACRO = "FQ跟随"
 local FOLLOW_SIGNAL = { 0.0, 1.0, 1.0, 1.0 }
@@ -212,7 +212,7 @@ function F.RefreshUI()
     end
     if state.healLabel then state.healLabel:SetText("自动治疗阈值（点右按钮切换）：低于 " .. tostring(db.healPct) .. "%") end
     if state.healBtn then state.healBtn:SetText(tostring(db.healPct) .. "%  →  下一档") end
-    if state.spellInfo then state.spellInfo:SetText("治疗法术：" .. db.healSpell .. "（/fqfollow spell 次级治疗波 可换）。需电脑端助手在线；F13 是安全治疗键。") end
+    if state.spellInfo then state.spellInfo:SetText("治疗法术：" .. db.healSpell .. "（/fqfollow spell 次级治疗波 可换）。需电脑端助手在线；Shift+F9 是安全治疗键。") end
     if state.statusText then state.statusText:SetText(state.status) end
 end
 
@@ -1004,7 +1004,7 @@ local function syncAutoLoot(want)
 end
 
 -- ---------------------------------------------------------------------------
--- 自动治疗：插件挑目标/判断血线，安全按钮只由外部 F13 触发施法
+-- 自动治疗：插件用游戏保密颜色曲线显示低血，安全按钮只由外部 Shift+F9 触发施法
 -- ---------------------------------------------------------------------------
 local healButton, healIcon, healLabel
 local healSignal, healTex
@@ -1054,7 +1054,7 @@ local function makeHealButton()
     if healButton.SetScript then
         healButton:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT"); GameTooltip:AddLine("智能跟随 · 安全治疗按钮", 1, 1, 1)
-            GameTooltip:AddLine("F13（电脑端助手看到治疗请求会按）", 0.9, 0.9, 0.9); GameTooltip:Show()
+            GameTooltip:AddLine("Shift+F9（电脑端助手看到粉红低血色块会按）", 0.9, 0.9, 0.9); GameTooltip:Show()
         end)
         healButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
     end
@@ -1095,56 +1095,76 @@ local function updateHealButton()
     end
 end
 
+local function buildHealColorCurve()
+    -- 12.x 的 UnitHealthPercent 是保密值，不能比较/减法；游戏允许把它交给曲线在 C 侧着色。
+    -- Step 曲线：低于阈值返回 pastel red，达到阈值返回 pastel green；助手只读屏幕颜色，不读血量。
+    local cu = rawget(_G, "C_CurveUtil")
+    local cc = rawget(_G, "CreateColor")
+    local en = rawget(_G, "Enum")
+    if type(cu) ~= "table" or type(cu.CreateColorCurve) ~= "function" then return nil, "缺少 C_CurveUtil.CreateColorCurve" end
+    if type(cc) ~= "function" then return nil, "缺少 CreateColor" end
+    local ok, curve = pcall(function() return cu.CreateColorCurve() end)
+    if not ok or not curve then return nil, "CreateColorCurve 失败: " .. tostring(curve) end
+    if curve.SetType then
+        local step = type(en) == "table" and type(en.LuaCurveType) == "table" and en.LuaCurveType.Step or 1
+        local okt, err = pcall(curve.SetType, curve, step)
+        if not okt then return nil, "SetType 失败: " .. tostring(err) end
+    end
+    local oka, err = pcall(function()
+        curve:AddPoint(0, cc(1.0, 0.45, 0.45, 1.0))
+        curve:AddPoint(db.healPct / 100, cc(0.45, 1.0, 0.45, 1.0))
+    end)
+    if not oka then return nil, "AddPoint 失败: " .. tostring(err) end
+    return curve
+end
+
 local function healTick()
-    if not db.enabled or not db.autoHeal then showHealSignal(false); return end
-    if not state.bound then setStatus("治疗键绑定失败：" .. tostring(state.bindErr or "未知")); return end
-    local t = now()
-    if state.healSignalUntil and t >= state.healSignalUntil then
-        showHealSignal(false); state.healSignalOn = false
-    end
+    if not db.enabled or not db.autoHeal then showHealSignal(false); state.healMeterShown = false; state.healMonitorMsg = nil; return end
+    local function hideMeter() showHealSignal(false); state.healMeterShown = false end
+    if not state.bound then setStatus("治疗键绑定失败：" .. tostring(state.bindErr or "未知")); hideMeter(); return end
     local u = state.leaderUnit
-    if not u or not UnitExists(u) or state.secAttrUnit ~= u or state.secAttrSpell ~= db.healSpell then return end
-    if UnitIsDeadOrGhost and UnitIsDeadOrGhost(u) then return end
-    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then return end
-    if UnitCastingInfo and UnitCastingInfo("player") then return end
-    if UnitChannelInfo and UnitChannelInfo("player") then return end
-    if t < (state.nextHealAt or 0) then return end
-    local pct
-    if UnitHealth and UnitHealthMax then
-        local hp, mx = UnitHealth(u), UnitHealthMax(u)
-        if not secret(hp) and not secret(mx) and type(hp) == "number" and type(mx) == "number" and mx > 0 then pct = hp / mx * 100 end
-    end
-    if pct == nil and UnitHealthPercent then
-        -- 12.x 战斗中 UnitHealth/UnitHealthMax 会变 secret；这个只读百分比有时仍是非保密数值。
-        local okp, r = pcall(UnitHealthPercent, u, false)
-        if okp and not secret(r) and type(r) == "number" then pct = r <= 1 and r * 100 or r end
-    end
-    if pct == nil then
-        if not state.healBlocked then
-            state.healBlocked = true
-            logLine("治疗判断暂停：血量是游戏保密值", false)
-            setStatus("血量是游戏保密值，暂时不能判断治疗线（自动跟随不受影响）")
+    if not u or not UnitExists(u) or state.secAttrUnit ~= u or state.secAttrSpell ~= db.healSpell then hideMeter(); return end
+    if UnitIsDeadOrGhost and UnitIsDeadOrGhost(u) then hideMeter(); return end
+    if UnitIsDeadOrGhost and UnitIsDeadOrGhost("player") then hideMeter(); return end
+    if UnitCastingInfo then local okc, c = pcall(UnitCastingInfo, "player"); if okc and c then hideMeter(); return end end
+    if UnitChannelInfo then local okc, c = pcall(UnitChannelInfo, "player"); if okc and c then hideMeter(); return end end
+    local t = now()
+    if t < (state.healRetryBlockUntil or 0) then hideMeter(); return end
+    local d2 = unitDistance(u)
+    if d2 and d2 > 45 * 45 then hideMeter(); return end
+    if state.healCurvePct ~= db.healPct or not state.healCurve then
+        local curve, err = buildHealColorCurve()
+        state.healCurve, state.healCurvePct, state.healCurveErr = curve, db.healPct, err
+        if not curve then
+            hideMeter()
+            logLine("自动治疗曲线构建失败：" .. tostring(err), false)
+            setStatus("自动治疗不可用：" .. tostring(err))
+            return
         end
+    end
+    if type(UnitHealthPercent) ~= "function" then hideMeter(); state.healBlocked = true; setStatus("自动治疗不可用：缺少 UnitHealthPercent"); return end
+    local okh, color = pcall(UnitHealthPercent, u, true, state.healCurve)
+    if not okh or not color or type(color.GetRGBA) ~= "function" then
+        hideMeter(); state.healBlocked = true
+        if not state.healBlockedLogged then state.healBlockedLogged = true; logLine("自动治疗：未能取得保密血量颜色：" .. tostring(color), false) end
+        return
+    end
+    local okc, r, g, b, a = pcall(color.GetRGBA, color)
+    if not okc or r == nil then hideMeter(); state.healBlocked = true; return end
+    local okv, verr = pcall(healTex.SetVertexColor, healTex, r, g, b, a)
+    if not okv then
+        hideMeter(); state.healBlocked = true
+        if not state.healBlockedLogged then state.healBlockedLogged = true; logLine("自动治疗：血量颜色上屏失败：" .. tostring(verr), false) end
         return
     end
     state.healBlocked = false
-    if pct > db.healPct then return end
-    local inRange = true
-    local rangeFn = IsSpellInRange and IsSpellInRange or (C_Spell and C_Spell.IsSpellInRange)
-    if rangeFn then
-        local ok, r = pcall(rangeFn, db.healSpell, u)
-        if ok and r == 0 then inRange = false end
+    showHealSignal(true); state.healMeterShown = true
+    if state.healCurveLoggedPct ~= db.healPct then
+        state.healCurveLoggedPct = db.healPct
+        logLine(string.format("自动治疗就绪：低于 %d%% 时游戏安全曲线把左上色块变红，助手据此按 Shift+F9（%s）", db.healPct, db.healSpell), false)
     end
-    if not inRange then setStatus(string.format("%s 血量 %.0f%%，但治疗法术不在射程/不可用", tostring(state.leaderName), pct)); return end
-    state.nextHealAt = t + 1.8
-    state.healSignalUntil = t + 0.55
-    state.healSignalOn = true
-    state.lastHealPct = pct
-    state.healTryAt = t
-    state.healTryCount = (state.healTryCount or 0) + 1
-    showHealSignal(true)
-    logLine(string.format("治疗请求 → %s %.0f%%（%s）", tostring(state.leaderName), pct, db.healSpell), false)
-    setStatus(string.format("治疗请求 → %s %.0f%%（%s）；等电脑端按 %s", tostring(state.leaderName), pct, db.healSpell, state.boundKey or HEAL_BINDING))
+    local msg = string.format("自动治疗待命：%s，低于 %d%% 自动施放 %s", tostring(state.leaderName), db.healPct, db.healSpell)
+    if state.healMonitorMsg ~= msg then state.healMonitorMsg = msg; setStatus(msg) end
 end
 
 -- ---------------------------------------------------------------------------
@@ -1169,6 +1189,8 @@ local function onEvent(_, event, ...)
         if a1 == "player" and type(a2) == "string" then
             if a2:find(db.healSpell, 1, true) then
                 state.lastHealFail = now(); state.lastHealFailSpell = a2
+                state.healRetryBlockUntil = now() + 1.5
+                state.healMeterShown = false; showHealSignal(false)
                 setStatus("治疗未成功：" .. a2 .. "（可能距离/视野/缺血/法力）")
             elseif isGatherSpellName(a2) and state.gatherActive then
                 state.gatherInterrupted = true
@@ -1276,7 +1298,9 @@ function F.WriteDiag(quiet)
     d.follow = { at = state.followAt, count = state.followCount, method = state.followMethod, err = state.lastFollowErr, target = state.leaderName,
         pending = state.followPending ~= nil, failures = state.followFailCount, failAt = state.lastFollowFailAt,
         callbackAt = state.lastComebackCall, callbackMsg = state.lastComebackMessage, callbackErr = state.lastComebackErr }
-    d.heal = { blocked = state.healBlocked, lastOk = state.lastHealOk, lastFail = state.lastHealFail, tries = state.healTryCount }
+    d.heal = { blocked = state.healBlocked, blockedLogged = state.healBlockedLogged, meterShown = state.healMeterShown,
+        curvePct = state.healCurvePct, curveErr = state.healCurveErr, retryBlockUntil = state.healRetryBlockUntil,
+        lastOk = state.lastHealOk, lastFail = state.lastHealFail, tries = state.healTryCount, monitor = state.healMonitorMsg }
     local probe = state.lastSoftTarget
     if probe == nil then local okp, p = pcall(getSoftTarget); if okp then probe = p end end
     d.softTarget = probe or false

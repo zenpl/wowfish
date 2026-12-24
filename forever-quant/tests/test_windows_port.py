@@ -69,7 +69,7 @@ class TestWindowsSignalReader(unittest.TestCase):
             return self.agent.read_screen()
 
     def test_no_signal_in_empty_frame(self):
-        self.assertEqual(self.read(self.screen()), {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "follow": False, "interact": False})
+        self.assertEqual(self.read(self.screen()), {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "heal_low": False, "follow": False, "interact": False})
 
     def test_slow_disenchant_signal_maps_to_f8(self):
         # 插件：品红，绿色通道 = 键在 DE_KEYS 里的序号 * 30；F8 是第 1 个（30）。
@@ -94,6 +94,14 @@ class TestWindowsSignalReader(unittest.TestCase):
         out = self.read(self.screen((255, 209, 0), x=0, y=84, size=14))
         self.assertTrue(out["heal"])
         self.assertFalse(out["fish"])
+
+    def test_low_health_red_meter_triggers_heal_low_but_green_does_not(self):
+        low = self.read(self.screen((255, 115, 115), x=0, y=84, size=14))
+        high = self.read(self.screen((115, 255, 115), x=0, y=84, size=14))
+        self.assertTrue(low["heal_low"])
+        self.assertFalse(high["heal_low"])
+        self.assertFalse(low["heal"])
+        self.assertFalse(high["heal"])
 
     def test_follow_request_is_cyan_and_distinct_from_other_signals(self):
         out = self.read(self.screen((0, 255, 255), x=24, y=84, size=14))
@@ -129,7 +137,7 @@ class TestWindowsSignalReader(unittest.TestCase):
 
     def test_missing_window_returns_empty_state(self):
         with mock.patch.object(self.agent.vision, "win_rect", side_effect=RuntimeError("没找到魔兽窗口")):
-            self.assertEqual(self.agent.read_screen(), {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "follow": False, "interact": False})
+            self.assertEqual(self.agent.read_screen(), {"press": None, "fish": False, "guard": None, "walk": 0, "heal": False, "heal_low": False, "follow": False, "interact": False})
 
 
 @unittest.skipUnless(IS_WIN, "Windows walker")
